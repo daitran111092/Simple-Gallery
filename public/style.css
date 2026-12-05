@@ -1,0 +1,46 @@
+:root { color-scheme: dark; --bg:#111; --fg:#eee; --muted:#999; --card:#1c1c1e; }
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--fg); font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+a { color: inherit; }
+header { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #222; }
+header .home { font-weight: 600; text-decoration: none; }
+header .user { color: var(--muted); font-size: 14px; display: flex; gap: 8px; align-items: center; min-width: 0; }
+header .email { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+main { padding: 16px; max-width: 1600px; margin: 0 auto; }
+h1 { font-size: 20px; margin: 0 0 16px; }
+.empty { color: var(--muted); }
+
+.albums { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+.album { position: relative; display: block; aspect-ratio: 4 / 3; overflow: hidden; border-radius: 8px; background: var(--card); text-decoration: none; }
+.album img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.album img.broken { display: none; }
+.album .name { position: absolute; left: 0; right: 0; bottom: 0; padding: 24px 12px 10px; font-weight: 600; background: linear-gradient(transparent, rgba(0,0,0,.75)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.album:has(img.broken) .name { top: 0; display: flex; align-items: center; justify-content: center; background: none; white-space: normal; text-align: center; color: var(--muted); }
+.album:hover, .album:focus-visible { outline: 2px solid #5b9dff; }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 4px; }
+.item { display: block; aspect-ratio: 1 / 1; overflow: hidden; background: var(--card); }
+.item img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .15s; }
+.item:hover img { transform: scale(1.03); }
+.item:focus-visible { outline: 2px solid #5b9dff; outline-offset: -2px; }
+
+.lightbox { position: fixed; inset: 0; z-index: 100; background: rgba(0,0,0,.95); display: flex; align-items: center; justify-content: center; touch-action: pan-y; }
+.lightbox[hidden] { display: none; }
+.lightbox .lb-img { max-width: 100vw; max-height: 100vh; width: 100%; height: 100%; object-fit: contain; user-select: none; }
+.lightbox button, .lightbox .lb-open { position: absolute; background: rgba(0,0,0,.5); color: #fff; border: 0; border-radius: 50%; width: 44px; height: 44px; font-size: 24px; line-height: 1; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+.lightbox button:hover, .lightbox button:focus-visible { background: rgba(255,255,255,.2); }
+.lb-prev { left: 12px; top: 50%; transform: translateY(-50%); }
+.lb-next { right: 12px; top: 50%; transform: translateY(-50%); }
+.lb-close { top: 12px; right: 12px; }
+.lb-count { position: absolute; top: 20px; left: 16px; font-size: 14px; color: #ddd; text-shadow: 0 1px 3px #000; }
+.lightbox .lb-open { border-radius: 22px; width: auto; padding: 0 16px; font-size: 14px; bottom: 16px; left: 50%; transform: translateX(-50%); text-decoration: none; }
+body.lb-active { overflow: hidden; }
+
+@media (max-width: 600px) {
+  main { padding: 8px; }
+  .grid { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 2px; }
+  .albums { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  header .email { display: none; }
+  .lb-prev, .lb-next { width: 40px; height: 40px; }
+}

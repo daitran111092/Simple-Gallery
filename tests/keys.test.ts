@@ -1,0 +1,50 @@
+import { describe, it, expect } from 'vitest';
+import { isSafeName, isAlbumName, isImageFile, albumPrefix, originalKey, thumbKey, accessKey } from '../src/keys.js';
+import type { Config } from '../src/config.js';
+
+const cfg = (rootPrefix: string): Config => ({
+  awsRegion: 'r', bucket: 'b', rootPrefix, accessFileKey: '_config/access.yaml',
+  cfTeamDomain: 't', cfAccessAud: 'a', adminEmails: [], port: 3000,
+});
+
+describe('isSafeName', () => {
+  it('accepts normal names', () => {
+    expect(isSafeName('Đà Lạt 2025')).toBe(true);
+    expect(isSafeName('a#b+c%')).toBe(true);
+  });
+  it('rejects unsafe names', () => {
+    for (const s of ['', '.', '..', 'a/b', 'a\\b', 'x\u0000', 'x\u001f', 'x\u007f']) expect(isSafeName(s)).toBe(false);
+  });
+});
+
+describe('isAlbumName', () => {
+  it('rejects reserved prefixes', () => {
+    expect(isAlbumName('_thumbs')).toBe(false);
+    expect(isAlbumName('.git')).toBe(false);
+    expect(isAlbumName('a/b')).toBe(false);
+    expect(isAlbumName('Trip')).toBe(true);
+  });
+});
+
+describe('isImageFile', () => {
+  it('matches supported extensions case-insensitively', () => {
+    for (const n of ['IMG.JPG', 'a.webp', 'b.gif', 'c.jpeg', 'd.PNG']) expect(isImageFile(n)).toBe(true);
+    for (const n of ['c.heic', 'd.mp4', 'e.CR2', 'noext', 'jpg']) expect(isImageFile(n)).toBe(false);
+  });
+});
+
+describe('key builders', () => {
+  it('builds keys with root prefix', () => {
+    const c = cfg('p/');
+    expect(albumPrefix(c, 'al')).toBe('p/al/');
+    expect(originalKey(c, 'al', 'x.jpg')).toBe('p/al/x.jpg');
+    expect(thumbKey(c, 'al', 'x.jpg')).toBe('p/_thumbs/al/x.jpg.webp');
+    expect(accessKey(c)).toBe('p/_config/access.yaml');
+  });
+  it('works with empty root', () => {
+    const c = cfg('');
+    expect(albumPrefix(c, 'al')).toBe('al/');
+    expect(thumbKey(c, 'al', 'x.jpg')).toBe('_thumbs/al/x.jpg.webp');
+    expect(accessKey(c)).toBe('_config/access.yaml');
+  });
+});

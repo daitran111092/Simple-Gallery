@@ -1,0 +1,25 @@
+import type { Config } from './config.js';
+
+export function isSafeName(s: string): boolean {
+  if (!s || s === '.' || s === '..') return false;
+  if (s.includes('/') || s.includes('\\')) return false;
+  // eslint-disable-next-line no-control-regex
+  return !/[\u0000-\u001f\u007f]/.test(s);
+}
+
+export function isAlbumName(s: string): boolean {
+  return isSafeName(s) && !s.startsWith('_') && !s.startsWith('.');
+}
+
+const IMAGE_EXT = /\.(jpe?g|png|webp|gif)$/i;
+
+export function isImageFile(name: string): boolean {
+  return IMAGE_EXT.test(name);
+}
+
+export const albumPrefix = (cfg: Config, album: string): string => `${cfg.rootPrefix}${album}/`;
+export const originalKey = (cfg: Config, album: string, file: string): string =>
+  `${cfg.rootPrefix}${album}/${file}`;
+export const thumbKey = (cfg: Config, album: string, file: string): string =>
+  `${cfg.rootPrefix}_thumbs/${album}/${file}.webp`;
+export const accessKey = (cfg: Config): string => `${cfg.rootPrefix}${cfg.accessFileKey}`;

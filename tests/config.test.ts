@@ -1,0 +1,46 @@
+import { describe, it, expect } from 'vitest';
+import { loadConfig } from '../src/config.js';
+
+const base = { S3_BUCKET: 'b', CF_TEAM_DOMAIN: 't.cloudflareaccess.com', CF_ACCESS_AUD: 'aud' };
+
+describe('loadConfig', () => {
+  it('normalizes root prefix', () => {
+    expect(loadConfig({ ...base, S3_ROOT_PREFIX: 'photos' }).rootPrefix).toBe('photos/');
+    expect(loadConfig({ ...base, S3_ROOT_PREFIX: 'photos/' }).rootPrefix).toBe('photos/');
+    expect(loadConfig({ ...base, S3_ROOT_PREFIX: '' }).rootPrefix).toBe('');
+    expect(loadConfig(base).rootPrefix).toBe('');
+  });
+  it('parses admin emails lower-cased and trimmed', () => {
+    expect(loadConfig({ ...base, ADMIN_EMAILS: ' A@x.com, b@y.com ' }).adminEmails).toEqual(['a@x.com', 'b@y.com']);
+    expect(loadConfig(base).adminEmails).toEqual([]);
+  });
+  it('applies defaults', () => {
+    const c = loadConfig(base);
+    expect(c.accessFileKey).toBe('_config/access.yaml');
+    expect(c.port).toBe(3000);
+    expect(c.bucket).toBe('b');
+  });
+  it('reads overrides', () => {
+    const c = loadConfig({ ...base, PORT: '8080', ACCESS_FILE_KEY: 'x.yaml', AWS_REGION: 'us-east-1' });
+    expect(c.port).toBe(8080);
+    expect(c.accessFileKey).toBe('x.yaml');
+    expect(c.awsRegion).toBe('us-east-1');
+  });
+  it('throws when DEV_USER_EMAIL set in production', () => {
+    expect(() => loadConfig({ ...base, DEV_USER_EMAIL: 'a@x.com', NODE_ENV: 'production' })).toThrow();
+  });
+  it('lower-cases DEV_USER_EMAIL', () => {
+    expect(loadConfig({ S3_BUCKET: 'b', DEV_USER_EMAIL: 'A@X.com' }).devUserEmail).toBe('a@x.com');
+  });
+  it('throws when CF settings missing and no dev user', () => {
+    expect(() => loadConfig({ S3_BUCKET: 'b' })).toThrow();
+    expect(() => loadConfig({ S3_BUCKET: 'b', CF_TEAM_DOMAIN: 't' })).toThrow();
+    expect(() => loadConfig({ S3_BUCKET: 'b', CF_ACCESS_AUD: 'a' })).toThrow();
+  });
+  it('allows missing CF settings with dev user', () => {
+    expect(() => loadConfig({ S3_BUCKET: 'b', DEV_USER_EMAIL: 'a@x.com' })).not.toThrow();
+  });
+  it('throws when S3_BUCKET missing', () => {
+    expect(() => loadConfig({ CF_TEAM_DOMAIN: 't', CF_ACCESS_AUD: 'a' })).toThrow();
+  });
+});

@@ -1,0 +1,93 @@
+import {
+  S3Client,
+  ListObjectsV2Command,
+  type ListObjectsV2CommandOutput,
+  GetObjectCommand,
+  PutObjectCommand,
+} from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import type { Config } from './config.js';
+import { albumPrefix, isAlbumName, isImageFile } from './keys.js';
+import { memo, memoBy } from './cache.js';
+
+function isNotFound(err: unknown): boolean {
+  const e = err as { name?: string; $metadata?: { httpStatusCode?: number } };
+  return e?.name === 'NoSuchKey' || e?.$metadata?.httpStatusCode === 404;
+}
+
+export class Storage {
+  readonly listAlbums: () => Promise<string[]>;
+  readonly listImages: (album: string) => Promise<string[]>;
+
+  constructor(
+    private readonly s3: S3Client,
+    private readonly cfg: Config,
+    ttlMs = 60_000,
+  ) {
+    this.listAlbums = memo(ttlMs, () => this.fetchAlbums());
+    this.listImages = memoBy(ttlMs, (album) => this.fetchImages(album));
+  }
+
+  private async listAll(prefix: string): Promise<{ keys: string[]; prefixes: string[] }> {
+    const keys: string[] = [];
+    const prefixes: string[] = [];
+    let token: string | undefined;
+    do {
+      const res: ListObjectsV2CommandOutput = await this.s3.send(
+        new ListObjectsV2Command({
+          Bucket: this.cfg.bucket,
+          Prefix: prefix,
+          Delimiter: '/',
+          ContinuationToken: token,
+        }),
+      );
+      for (const o of res.Contents ?? []) if (o.Key) keys.push(o.Key);
+      for (const p of res.CommonPrefixes ?? []) if (p.Prefix) prefixes.push(p.Prefix);
+      token = res.IsTruncated ? res.NextContinuationToken : undefined;
+    } while (token);
+    return { keys, prefixes };
+  }
+
+  private async fetchAlbums(): Promise<string[]> {
+    const root = this.cfg.rootPrefix;
+    const { prefixes } = await this.listAll(root);
+    return prefixes
+      .map((p) => p.slice(root.length).replace(/\/$/, ''))
+      .filter(isAlbumName)
+      .sort((a, b) => a.localeCompare(b));
+  }
+
+  private async fetchImages(album: string): Promise<string[]> {
+    const prefix = albumPrefix(this.cfg, album);
+    const { keys } = await this.listAll(prefix);
+    return keys
+      .map((k) => k.slice(prefix.length))
+      .filter((n) => n && !n.includes('/') && isImageFile(n))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  }
+
+  getBuffer = async (key: string): Promise<Buffer | null> => {
+    try {
+      const res = await this.s3.send(new GetObjectCommand({ Bucket: this.cfg.bucket, Key: key }));
+      if (!res.Body) return null;
+      return Buffer.from(await res.Body.transformToByteArray());
+    } catch (err) {
+      if (isNotFound(err)) return null;
+      throw err;
+    }
+  };
+
+  readText = async (key: string): Promise<string | null> => {
+    const buf = await this.getBuffer(key);
+    return buf ? buf.toString('utf8') : null;
+  };
+
+  put = async (key: string, body: Buffer, contentType: string): Promise<void> => {
+    await this.s3.send(
+      new PutObjectCommand({ Bucket: this.cfg.bucket, Key: key, Body: body, ContentType: contentType }),
+    );
+  };
+
+  presignGet = (key: string, expiresIn = 600): Promise<string> =>
+    getSignedUrl(this.s3, new GetObjectCommand({ Bucket: this.cfg.bucket, Key: key }), { expiresIn });
+}

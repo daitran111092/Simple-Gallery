@@ -8,9 +8,20 @@ export function makeThumb(buf: Buffer): Promise<Buffer> {
   return sharp(buf).rotate().resize({ width: 480, withoutEnlargement: true }).webp({ quality: 75 }).toBuffer();
 }
 
+export interface ThumbStatus {
+  /** The thumbnail, or null when the original is missing or cannot be decoded. */
+  buf: Buffer | null;
+  /** True when this call generated the thumbnail (it did not already exist). */
+  created: boolean;
+  /** True when the thumbnail is persisted in storage (pre-existing or saved now). */
+  stored: boolean;
+}
+
+const MISSING: ThumbStatus = { buf: null, created: false, stored: false };
+
 export class Thumbnailer {
   private readonly limit: ReturnType<typeof pLimit>;
-  private readonly inflight = new Map<string, Promise<Buffer | null>>();
+  private readonly inflight = new Map<string, Promise<ThumbStatus>>();
   private readonly warned = new Set<string>();
 
   constructor(
@@ -21,34 +32,47 @@ export class Thumbnailer {
     this.limit = pLimit(concurrency);
   }
 
-  getOrCreate(album: string, file: string): Promise<Buffer | null> {
+  async getOrCreate(album: string, file: string): Promise<Buffer | null> {
+    return (await this.getOrCreateWithStatus(album, file)).buf;
+  }
+
+  /** Deduped per thumbnail key; only generation (download + sharp + put) is concurrency-limited. */
+  getOrCreateWithStatus(album: string, file: string): Promise<ThumbStatus> {
     const key = thumbKey(this.cfg, album, file);
     let p = this.inflight.get(key);
     if (!p) {
-      p = this.limit(() => this.generate(album, file, key)).finally(() => this.inflight.delete(key));
+      p = this.resolve(album, file, key).finally(() => this.inflight.delete(key));
       this.inflight.set(key, p);
     }
     return p;
   }
 
-  private async generate(album: string, file: string, key: string): Promise<Buffer | null> {
+  private async resolve(album: string, file: string, key: string): Promise<ThumbStatus> {
     const existing = await this.storage.getBuffer(key);
-    if (existing) return existing;
+    if (existing) return { buf: existing, created: false, stored: true };
+    return this.limit(() => this.generate(album, file, key));
+  }
 
+  private async generate(album: string, file: string, key: string): Promise<ThumbStatus> {
     const original = await this.storage.getBuffer(originalKey(this.cfg, album, file));
     if (!original) {
       this.warnOnce(key, `thumbnail: original missing for ${album}/${file}`);
-      return null;
+      return MISSING;
     }
     let thumb: Buffer;
     try {
       thumb = await makeThumb(original);
     } catch (err) {
       this.warnOnce(key, `thumbnail: cannot decode ${album}/${file}: ${(err as Error).message}`);
-      return null;
+      return MISSING;
     }
-    await this.storage.put(key, thumb, 'image/webp');
-    return thumb;
+    try {
+      await this.storage.put(key, thumb, 'image/webp');
+    } catch (err) {
+      console.error(`thumbnail: cannot save ${key}:`, err);
+      return { buf: thumb, created: true, stored: false };
+    }
+    return { buf: thumb, created: true, stored: true };
   }
 
   private warnOnce(key: string, msg: string): void {

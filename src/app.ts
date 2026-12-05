@@ -1,0 +1,95 @@
+import { Hono, type Context } from 'hono';
+import { serveStatic } from '@hono/node-server/serve-static';
+import type { Config } from './config.js';
+import type { Storage } from './storage.js';
+import type { Policy } from './access.js';
+import { allowedAlbums, canView } from './access.js';
+import { authMiddleware, type VerifyFn } from './auth.js';
+import { isAlbumName, isSafeName, originalKey } from './keys.js';
+import { albumListPage, albumPage, notFoundPage } from './views.js';
+
+export interface Deps {
+  cfg: Config;
+  storage: Pick<Storage, 'listAlbums' | 'listImages' | 'presignGet'>;
+  policies: { get(): Promise<Policy | null> };
+  thumbnailer: { getOrCreate(album: string, file: string): Promise<Buffer | null> };
+  verify: VerifyFn;
+}
+
+type Env = { Variables: { email: string } };
+
+export function createApp(deps: Deps): Hono<Env> {
+  const { cfg, storage, policies, thumbnailer } = deps;
+  const app = new Hono<Env>();
+
+  const notFound = (c: Context<Env>) => c.html(notFoundPage(), 404);
+
+  /**
+   * Single access guard for album routes. Returns the album's image list when
+   * the album exists and is granted (and, if given, `file` is one of its
+   * images); otherwise null. Order matters: listImages is only ever called for
+   * an album that is a real, granted album.
+   */
+  async function guard(email: string, album: string, file?: string): Promise<string[] | null> {
+    if (!isAlbumName(album)) return null;
+    if (!(await storage.listAlbums()).includes(album)) return null;
+    if (!canView(await policies.get(), email, album, cfg.adminEmails)) return null;
+    if (file !== undefined && !isSafeName(file)) return null;
+    const files = await storage.listImages(album);
+    if (file !== undefined && !files.includes(file)) return null;
+    return files;
+  }
+
+  const sendThumb = async (c: Context<Env>, album: string, file: string) => {
+    const buf = await thumbnailer.getOrCreate(album, file);
+    if (!buf) return notFound(c);
+    return c.body(new Uint8Array(buf), 200, {
+      'Content-Type': 'image/webp',
+      'Cache-Control': 'private, max-age=604800',
+    });
+  };
+
+  app.get('/healthz', (c) => c.text('ok'));
+  app.use(
+    '/static/*',
+    serveStatic({ root: './public', rewriteRequestPath: (p) => p.replace(/^\/static/, '') }),
+  );
+
+  app.use('*', authMiddleware(cfg, deps.verify));
+
+  app.get('/', async (c) => {
+    const email = c.var.email;
+    const albums = allowedAlbums(await policies.get(), email, await storage.listAlbums(), cfg.adminEmails);
+    return c.html(albumListPage(email, albums));
+  });
+
+  app.get('/a/:album', async (c) => {
+    const album = c.req.param('album');
+    const files = await guard(c.var.email, album);
+    if (!files) return notFound(c);
+    return c.html(albumPage(c.var.email, album, files));
+  });
+
+  app.get('/cover/:album', async (c) => {
+    const album = c.req.param('album');
+    const files = await guard(c.var.email, album);
+    if (!files || files.length === 0) return notFound(c);
+    return sendThumb(c, album, files[0]!);
+  });
+
+  app.get('/thumb/:album/:file', async (c) => {
+    const { album, file } = c.req.param();
+    if (!(await guard(c.var.email, album, file))) return notFound(c);
+    return sendThumb(c, album, file);
+  });
+
+  app.get('/photo/:album/:file', async (c) => {
+    const { album, file } = c.req.param();
+    if (!(await guard(c.var.email, album, file))) return notFound(c);
+    return c.redirect(await storage.presignGet(originalKey(cfg, album, file)), 302);
+  });
+
+  app.notFound(notFound);
+
+  return app;
+}

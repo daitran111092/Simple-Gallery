@@ -1,0 +1,217 @@
+import { describe, it, expect, vi } from 'vitest';
+import { createApp, type Deps } from '../src/app.js';
+import type { Config } from '../src/config.js';
+import type { Policy } from '../src/access.js';
+
+const cfg: Config = {
+  awsRegion: 'us-east-1',
+  bucket: 'b',
+  rootPrefix: '',
+  accessFileKey: '_config/access.yaml',
+  cfTeamDomain: 't.cloudflareaccess.com',
+  cfAccessAud: 'aud',
+  adminEmails: [],
+  port: 3000,
+};
+
+const WEIRD = 'Đà Lạt #1 + bạn';
+const WEIRD_FILE = 'ảnh 50%.jpg';
+const XSS = '<script>alert(1)';
+
+const images: Record<string, string[]> = {
+  al: ['a.jpg', 'b.png'],
+  empty: [],
+  secret: ['s.jpg'],
+  [WEIRD]: [WEIRD_FILE],
+  [XSS]: [],
+};
+
+function makeDeps(overrides: { thumb?: Buffer | null } = {}) {
+  const policy: Policy = {
+    admins: new Set(),
+    users: new Map([['alice@x.com', new Set(['al', 'empty', WEIRD, XSS])]]),
+  };
+  const listImages = vi.fn(async (album: string) => images[album] ?? []);
+  const getOrCreate = vi.fn(async (_album: string, _file: string) =>
+    overrides.thumb === undefined ? Buffer.from('WEBP') : overrides.thumb,
+  );
+  const presignGet = vi.fn(async (key: string) => `https://s3.example/${encodeURIComponent(key)}?sig=1`);
+  const deps: Deps = {
+    cfg,
+    storage: {
+      listAlbums: async () => Object.keys(images),
+      listImages,
+      presignGet,
+    },
+    policies: { get: async () => policy },
+    thumbnailer: { getOrCreate },
+    verify: async (token) => {
+      if (token === 't-alice') return 'alice@x.com';
+      if (token === 't-stranger') return 'stranger@x.com';
+      throw new Error('bad token');
+    },
+  };
+  return { deps, listImages, getOrCreate, presignGet };
+}
+
+const as = (token: string) => ({ headers: { 'Cf-Access-Jwt-Assertion': token } });
+const alice = as('t-alice');
+const enc = (...segs: string[]) => segs.map(encodeURIComponent).join('/');
+
+describe('auth', () => {
+  it('returns 403 without a token on protected routes', async () => {
+    const app = createApp(makeDeps().deps);
+    for (const url of ['/', '/a/x', '/thumb/x/y.jpg']) {
+      const res = await app.request(url);
+      expect(res.status, url).toBe(403);
+    }
+  });
+
+  it('serves /healthz without a token', async () => {
+    const app = createApp(makeDeps().deps);
+    const res = await app.request('/healthz');
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe('ok');
+  });
+});
+
+describe('GET /', () => {
+  it('lists only granted albums', async () => {
+    const app = createApp(makeDeps().deps);
+    const res = await app.request('/', alice);
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).toContain('alice@x.com');
+    expect(body).toContain('href="/cdn-cgi/access/logout"');
+    expect(body).toContain('Đăng xuất');
+    expect(body).toContain('href="/a/al"');
+    expect(body).toContain(`href="/a/${encodeURIComponent(WEIRD)}"`);
+    expect(body).toContain('src="/cover/al"');
+    expect(body).not.toContain('secret');
+  });
+
+  it('shows an empty state for a user with no grants', async () => {
+    const app = createApp(makeDeps().deps);
+    const res = await app.request('/', as('t-stranger'));
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain('Bạn chưa được cấp quyền xem album nào.');
+  });
+});
+
+describe('album page', () => {
+  it('encodes links per segment and routes back to exact names', async () => {
+    const { deps, getOrCreate } = makeDeps();
+    const app = createApp(deps);
+    const res = await app.request(`/a/${encodeURIComponent(WEIRD)}`, alice);
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    const thumbSrc = `/thumb/${enc(WEIRD, WEIRD_FILE)}`;
+    const photoHref = `/photo/${enc(WEIRD, WEIRD_FILE)}`;
+    expect(body).toContain(`src="${thumbSrc}"`);
+    expect(body).toContain(`href="${photoHref}"`);
+    expect(body).toContain(`data-full="${photoHref}"`);
+    expect(body).toContain('loading="lazy"');
+    expect(body).toContain('/static/style.css');
+    expect(body).toContain('/static/gallery.js');
+
+    const thumb = await app.request(thumbSrc, alice);
+    expect(thumb.status).toBe(200);
+    expect(getOrCreate).toHaveBeenCalledWith(WEIRD, WEIRD_FILE);
+  });
+
+  it('shows an empty state for an album with no images', async () => {
+    const app = createApp(makeDeps().deps);
+    const res = await app.request('/a/empty', alice);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain('Album này chưa có ảnh.');
+  });
+
+  it('escapes album names in HTML', async () => {
+    const app = createApp(makeDeps().deps);
+    const res = await app.request(`/a/${encodeURIComponent(XSS)}`, alice);
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).not.toContain('<script>alert');
+    expect(body).toContain('&lt;script&gt;');
+  });
+});
+
+describe('guard', () => {
+  it.each([
+    '/a/_config',
+    '/thumb/_thumbs/x.jpg.webp',
+    '/photo/..%2F_config/access.yaml',
+    '/a/secret',
+    '/thumb/secret/s.jpg',
+    '/photo/secret/s.jpg',
+    '/cover/secret',
+    '/a/nope',
+    '/thumb/al/missing.jpg',
+    '/photo/al/missing.jpg',
+    '/cover/empty',
+  ])('%s → 404', async (url) => {
+    const { deps, listImages, getOrCreate, presignGet } = makeDeps();
+    const app = createApp(deps);
+    const res = await app.request(url, alice);
+    expect(res.status).toBe(404);
+    expect(await res.text()).toContain('<html');
+    expect(presignGet).not.toHaveBeenCalled();
+    expect(getOrCreate).not.toHaveBeenCalled();
+    for (const [album] of listImages.mock.calls) expect(Object.keys(images)).toContain(album);
+  });
+
+  it('never lists images for an unchecked album name, even for admins', async () => {
+    const { deps, listImages } = makeDeps();
+    deps.policies = { get: async () => ({ admins: new Set(['alice@x.com']), users: new Map() }) };
+    const app = createApp(deps);
+    const res = await app.request('/a/nope', alice);
+    expect(res.status).toBe(404);
+    expect(listImages).not.toHaveBeenCalled();
+  });
+
+  it('returns 500 when the policy store fails', async () => {
+    const { deps } = makeDeps();
+    deps.policies = { get: async () => Promise.reject(new Error('network')) };
+    const app = createApp(deps);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const res = await app.request('/a/al', alice);
+    expect(res.status).toBe(500);
+    vi.restoreAllMocks();
+  });
+});
+
+describe('photo and thumb', () => {
+  it('redirects /photo to the presigned original', async () => {
+    const { deps, presignGet } = makeDeps();
+    const app = createApp(deps);
+    const res = await app.request('/photo/al/a.jpg', alice);
+    expect(res.status).toBe(302);
+    expect(presignGet).toHaveBeenCalledWith('al/a.jpg');
+    expect(res.headers.get('location')).toBe(await presignGet.mock.results[0]!.value);
+  });
+
+  it('serves thumbnails as webp with cache header', async () => {
+    const app = createApp(makeDeps().deps);
+    const res = await app.request('/thumb/al/a.jpg', alice);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('image/webp');
+    expect(res.headers.get('cache-control')).toBe('private, max-age=604800');
+    expect(Buffer.from(await res.arrayBuffer()).toString()).toBe('WEBP');
+  });
+
+  it('returns 404 when the thumbnail cannot be made', async () => {
+    const app = createApp(makeDeps({ thumb: null }).deps);
+    const res = await app.request('/thumb/al/a.jpg', alice);
+    expect(res.status).toBe(404);
+  });
+
+  it('serves the first image thumbnail as album cover', async () => {
+    const { deps, getOrCreate } = makeDeps();
+    const app = createApp(deps);
+    const res = await app.request('/cover/al', alice);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('image/webp');
+    expect(res.headers.get('cache-control')).toBe('private, max-age=604800');
+    expect(getOrCreate).toHaveBeenCalledWith('al', 'a.jpg');
+  });
+});

@@ -1,0 +1,21 @@
+import { serve } from '@hono/node-server';
+import { S3Client } from '@aws-sdk/client-s3';
+import { loadConfig } from './config.js';
+import { Storage } from './storage.js';
+import { PolicyStore } from './access.js';
+import { Thumbnailer } from './thumbs.js';
+import { createVerifier } from './auth.js';
+import { accessKey } from './keys.js';
+import { createApp } from './app.js';
+
+const cfg = loadConfig(process.env);
+const storage = new Storage(new S3Client({ region: cfg.awsRegion }), cfg);
+const policies = new PolicyStore((k) => storage.readText(k), accessKey(cfg));
+const thumbnailer = new Thumbnailer(storage, cfg);
+const verify = createVerifier({ teamDomain: cfg.cfTeamDomain, aud: cfg.cfAccessAud });
+
+const app = createApp({ cfg, storage, policies, thumbnailer, verify });
+
+serve({ fetch: app.fetch, port: cfg.port }, (info) => {
+  console.log(`gallery listening on :${info.port}${cfg.devUserEmail ? ` (DEV_USER_EMAIL=${cfg.devUserEmail})` : ''}`);
+});

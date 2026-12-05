@@ -7,7 +7,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import type { Config } from './config.js';
-import { albumPrefix, isAlbumName, isImageFile } from './keys.js';
+import { albumPrefix, isAlbumName, isImageFile, isSafeName } from './keys.js';
 import { memo, memoBy } from './cache.js';
 
 function isNotFound(err: unknown): boolean {
@@ -62,7 +62,7 @@ export class Storage {
     const { keys } = await this.listAll(prefix);
     return keys
       .map((k) => k.slice(prefix.length))
-      .filter((n) => n && !n.includes('/') && isImageFile(n))
+      .filter((n) => isSafeName(n) && isImageFile(n))
       .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   }
 

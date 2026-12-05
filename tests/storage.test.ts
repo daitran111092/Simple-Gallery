@@ -78,6 +78,14 @@ describe('Storage', () => {
     });
   });
 
+  it('listImages drops unsafe names', async () => {
+    mock.on(ListObjectsV2Command).resolves({
+      Contents: [{ Key: 'al/ok.jpg' }, { Key: 'al/back\\slash.jpg' }, { Key: 'al/ctl\u0001.jpg' }],
+    });
+    const st = new Storage(s3, cfg);
+    expect(await st.listImages('al')).toEqual(['ok.jpg']);
+  });
+
   it('listImages is cached within TTL', async () => {
     mock.on(ListObjectsV2Command).resolves({ Contents: [{ Key: 'al/a.jpg' }] });
     const st = new Storage(s3, cfg);

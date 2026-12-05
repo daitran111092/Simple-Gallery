@@ -12,7 +12,7 @@ Gallery ảnh riêng tư lấy ảnh từ S3. Server Node 22 + TypeScript (Hono,
 | `S3_BUCKET` | có | Tên bucket |
 | `S3_ROOT_PREFIX` | không | Prefix gốc trong bucket; để trống hoặc kết thúc bằng `/` (thiếu `/` sẽ tự thêm) |
 | `ACCESS_FILE_KEY` | không | Key của file phân quyền, mặc định `_config/access.yaml` (tính từ `S3_ROOT_PREFIX`) |
-| `CF_TEAM_DOMAIN` | có | Team domain của Cloudflare Access, **chỉ là host**, không có `https://`. Ví dụ `myteam.cloudflareaccess.com` |
+| `CF_TEAM_DOMAIN` | có | Team domain của Cloudflare Access, ví dụ `myteam.cloudflareaccess.com`. Nếu dán cả `https://...` hoặc dấu `/` cuối thì app tự bỏ đi |
 | `CF_ACCESS_AUD` | có | AUD tag của Access Application |
 | `ADMIN_EMAILS` | không | Danh sách email admin, cách nhau bằng dấu phẩy. Chỉ dùng khi `access.yaml` thiếu hoặc sai cú pháp; khi file hợp lệ thì bị bỏ qua |
 | `PORT` | không | Railway tự đặt; mặc định `3000` |
@@ -75,11 +75,11 @@ users:
 - Tên album đúng như tên thư mục trên S3.
 - Email không có trong file: đăng nhập được nhưng thấy trang "không có album".
 - File thiếu hoặc YAML sai: chỉ `ADMIN_EMAILS` được vào (không bao giờ mở toàn bộ).
-- **Tên album toàn số phải đặt trong dấu nháy**, ví dụ `"2025"`, nếu không YAML sẽ hiểu là số (hiện tại là hạn chế đã biết):
+- Tên album toàn số như `2025` viết không cần dấu nháy cũng được (app tự đổi số thành chuỗi); đặt trong nháy (`"2025"`) vẫn đúng. Riêng tên có số 0 ở đầu (ví dụ `007`) **phải** đặt trong nháy, vì YAML đọc thành số và mất số 0:
 
 ```yaml
 users:
-  alice@gmail.com: ["2025", dalat-trip]
+  alice@gmail.com: [2025, "007", dalat-trip]
 ```
 
 ## Deploy lên Railway
@@ -92,10 +92,11 @@ users:
 ## Cloudflare
 
 1. **DNS**: tạo bản ghi CNAME `photos` trỏ tới giá trị Railway đưa, bật **Proxied** (đám mây cam). Bắt buộc, vì Access chỉ chạy khi đi qua proxy Cloudflare.
+   **SSL/TLS > Overview**: chế độ mã hóa phải là **Full** (hoặc Full (strict)), **không** dùng Flexible. Railway chỉ phục vụ HTTPS và tự chuyển HTTP sang HTTPS; với Flexible, Cloudflare gọi Railway bằng HTTP nên bị lặp redirect và kết nối Cloudflare → Railway không được mã hóa.
 2. **Zero Trust > Settings > Authentication > Login methods**: thêm **Google** làm Identity Provider.
 3. **Zero Trust > Access > Applications > Add an application > Self-hosted**: đặt domain `photos.example.com`, chọn Google IdP, tạo policy Allow cho các email/nhóm bạn muốn (hoặc mọi tài khoản Google; phân quyền theo album vẫn do app kiểm soát qua `access.yaml`).
 4. Mở application vừa tạo, copy **Application Audience (AUD) Tag** và đặt vào biến `CF_ACCESS_AUD` trên Railway.
-5. Đặt `CF_TEAM_DOMAIN` là team domain của bạn, chỉ host: `myteam.cloudflareaccess.com` (không `https://`).
+5. Đặt `CF_TEAM_DOMAIN` là team domain của bạn, ví dụ `myteam.cloudflareaccess.com` (có `https://` cũng được, app tự bỏ).
 6. **Caching > Cache Rules > Create rule**: tạo rule cho hostname `photos.example.com` (ví dụ biểu thức `http.host eq "photos.example.com"`), action **Bypass cache**. App đã gửi `Cache-Control: private, no-store` cho mọi trang/redirect/lỗi, nhưng Cloudflare mặc định cache theo đuôi file (`.jpg`, `.png`...) và không phân biệt người dùng, nên rule này là lớp phòng thủ thêm để không bao giờ cache redirect tới ảnh gốc hay phản hồi của người khác.
 7. Redeploy Railway sau khi đổi biến.
 

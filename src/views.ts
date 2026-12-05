@@ -35,7 +35,7 @@ export function albumListPage(email: string, albums: string[]): HtmlEscapedStrin
       ? html`<p class="empty">Bạn chưa được cấp quyền xem album nào.</p>`
       : html`<div class="albums">
 ${albums.map(
-  (a) => html`<a class="album" href="${path('a', a)}"><img loading="lazy" src="${path('cover', a)}" alt=""><span class="name">${a}</span></a>
+  (a) => html`<a class="album" href="${path('a', a)}"><img loading="lazy" src="${path('cover', a)}" alt="" onerror="this.classList.add('broken')"><span class="name">${a}</span></a>
 `,
 )}</div>`;
   return layout('Album', email, body);

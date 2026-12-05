@@ -1,16 +1,6 @@
 (function () {
   'use strict';
 
-  // Album cover 404 (empty album): hide broken image, CSS shows placeholder.
-  document.addEventListener('error', function (e) {
-    var t = e.target;
-    if (t && t.tagName === 'IMG' && t.closest('.album')) t.classList.add('broken');
-  }, true);
-  // Covers that already failed before this deferred script attached the listener.
-  Array.prototype.forEach.call(document.querySelectorAll('.album img'), function (im) {
-    if (im.complete && im.naturalWidth === 0) im.classList.add('broken');
-  });
-
   var items = Array.prototype.slice.call(document.querySelectorAll('.grid a.item[data-full]'));
   if (!items.length) return;
 

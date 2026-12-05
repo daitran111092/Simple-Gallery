@@ -52,6 +52,17 @@ describe('parsePolicy', () => {
     expect(() => parsePolicy('a: [')).toThrow();
     expect(() => parsePolicy('- x')).toThrow();
   });
+  it('accepts numeric album names as strings', () => {
+    const p = parsePolicy('users:\n  a@x.com: [2025, dalat, "2024"]');
+    expect([...p.users.get('a@x.com')!]).toEqual(['2025', 'dalat', '2024']);
+    expect(canView(p, 'a@x.com', '2025', [])).toBe(true);
+  });
+  it('still rejects other non-string album entries', () => {
+    expect(() => parsePolicy('users:\n  a@x.com: [true]')).toThrow();
+    expect(() => parsePolicy('users:\n  a@x.com: [null]')).toThrow();
+    expect(() => parsePolicy('users:\n  a@x.com: [[x]]')).toThrow();
+    expect(() => parsePolicy('users:\n  a@x.com: [{a: 1}]')).toThrow();
+  });
   it('empty-ish file gives empty policy', () => {
     const p = parsePolicy('admins: []');
     expect(p.users.size).toBe(0);

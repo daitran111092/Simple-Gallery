@@ -10,6 +10,16 @@ describe('loadConfig', () => {
     expect(loadConfig({ ...base, S3_ROOT_PREFIX: '' }).rootPrefix).toBe('');
     expect(loadConfig(base).rootPrefix).toBe('');
   });
+  it('normalizes CF_TEAM_DOMAIN to a bare host', () => {
+    for (const v of [
+      't.cloudflareaccess.com',
+      'https://t.cloudflareaccess.com',
+      'http://t.cloudflareaccess.com/',
+      ' https://t.cloudflareaccess.com// ',
+    ]) {
+      expect(loadConfig({ ...base, CF_TEAM_DOMAIN: v }).cfTeamDomain, v).toBe('t.cloudflareaccess.com');
+    }
+  });
   it('parses admin emails lower-cased and trimmed', () => {
     expect(loadConfig({ ...base, ADMIN_EMAILS: ' A@x.com, b@y.com ' }).adminEmails).toEqual(['a@x.com', 'b@y.com']);
     expect(loadConfig(base).adminEmails).toEqual([]);

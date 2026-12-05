@@ -19,7 +19,8 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     throw new Error('DEV_USER_EMAIL must not be set when NODE_ENV=production');
   }
 
-  const cfTeamDomain = env.CF_TEAM_DOMAIN?.trim() ?? '';
+  // Accept a pasted URL ("https://team.cloudflareaccess.com/") but keep only the host.
+  const cfTeamDomain = (env.CF_TEAM_DOMAIN?.trim() ?? '').replace(/^https?:\/\//i, '').replace(/\/+$/, '');
   const cfAccessAud = env.CF_ACCESS_AUD?.trim() ?? '';
   if (!devUserEmail && (!cfTeamDomain || !cfAccessAud)) {
     throw new Error('CF_TEAM_DOMAIN and CF_ACCESS_AUD are required');

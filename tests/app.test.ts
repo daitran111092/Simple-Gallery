@@ -87,6 +87,7 @@ describe('GET /', () => {
     expect(body).toContain('href="/a/al"');
     expect(body).toContain(`href="/a/${encodeURIComponent(WEIRD)}"`);
     expect(body).toContain('src="/cover/al"');
+    expect(body).toContain(`<img loading="lazy" src="/cover/al" alt="" onerror="this.classList.add('broken')">`);
     expect(body).not.toContain('secret');
   });
 

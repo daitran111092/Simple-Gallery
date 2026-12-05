@@ -9,6 +9,18 @@ export interface Policy {
 const isStringArray = (v: unknown): v is string[] =>
   Array.isArray(v) && v.every((x) => typeof x === 'string');
 
+/** Album lists may contain unquoted numeric names (YAML `2025` parses as a number). */
+function albumList(v: unknown): string[] | null {
+  if (!Array.isArray(v)) return null;
+  const out: string[] = [];
+  for (const x of v) {
+    if (typeof x === 'string') out.push(x);
+    else if (typeof x === 'number' && Number.isFinite(x)) out.push(String(x));
+    else return null;
+  }
+  return out;
+}
+
 export function parsePolicy(text: string): Policy {
   const doc: unknown = parse(text);
   if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) {
@@ -26,8 +38,9 @@ export function parsePolicy(text: string): Policy {
     if (typeof users !== 'object' || Array.isArray(users)) {
       throw new Error('users must be a mapping');
     }
-    for (const [email, albums] of Object.entries(users)) {
-      if (!isStringArray(albums)) throw new Error(`albums for ${email} must be a list of strings`);
+    for (const [email, value] of Object.entries(users)) {
+      const albums = albumList(value);
+      if (!albums) throw new Error(`albums for ${email} must be a list of album names`);
       const key = email.toLowerCase();
       const set = policy.users.get(key) ?? new Set<string>();
       for (const a of albums) set.add(a);

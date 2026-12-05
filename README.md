@@ -96,7 +96,8 @@ users:
 3. **Zero Trust > Access > Applications > Add an application > Self-hosted**: đặt domain `photos.example.com`, chọn Google IdP, tạo policy Allow cho các email/nhóm bạn muốn (hoặc mọi tài khoản Google; phân quyền theo album vẫn do app kiểm soát qua `access.yaml`).
 4. Mở application vừa tạo, copy **Application Audience (AUD) Tag** và đặt vào biến `CF_ACCESS_AUD` trên Railway.
 5. Đặt `CF_TEAM_DOMAIN` là team domain của bạn, chỉ host: `myteam.cloudflareaccess.com` (không `https://`).
-6. Redeploy Railway sau khi đổi biến.
+6. **Caching > Cache Rules > Create rule**: tạo rule cho hostname `photos.example.com` (ví dụ biểu thức `http.host eq "photos.example.com"`), action **Bypass cache**. App đã gửi `Cache-Control: private, no-store` cho mọi trang/redirect/lỗi, nhưng Cloudflare mặc định cache theo đuôi file (`.jpg`, `.png`...) và không phân biệt người dùng, nên rule này là lớp phòng thủ thêm để không bao giờ cache redirect tới ảnh gốc hay phản hồi của người khác.
+7. Redeploy Railway sau khi đổi biến.
 
 ### Tắt domain `*.up.railway.app`
 

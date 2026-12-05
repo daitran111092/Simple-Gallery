@@ -18,11 +18,23 @@ export interface Deps {
 
 type Env = { Variables: { email: string } };
 
+const NO_STORE = 'private, no-store';
+
 export function createApp(deps: Deps): Hono<Env> {
   const { cfg, storage, policies, thumbnailer } = deps;
   const app = new Hono<Env>();
 
   const notFound = (c: Context<Env>) => c.html(notFoundPage(), 404);
+
+  // Cloudflare caches by file extension (e.g. /photo/<album>/<file>.jpg) and ignores
+  // the Access cookie, so every response is `private, no-store` unless a successful
+  // response explicitly opted into caching (thumbnails/covers, static assets).
+  app.use('*', async (c, next) => {
+    await next();
+    if (!(c.res.ok && c.res.headers.has('Cache-Control'))) {
+      c.res.headers.set('Cache-Control', NO_STORE);
+    }
+  });
 
   /**
    * Single access guard for album routes. Returns the album's image list when
@@ -50,6 +62,10 @@ export function createApp(deps: Deps): Hono<Env> {
   };
 
   app.get('/healthz', (c) => c.text('ok'));
+  app.use('/static/*', async (c, next) => {
+    await next();
+    if (c.res.ok) c.res.headers.set('Cache-Control', 'public, max-age=300');
+  });
   app.use(
     '/static/*',
     serveStatic({ root: './public', rewriteRequestPath: (p) => p.replace(/^\/static/, '') }),

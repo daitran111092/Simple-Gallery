@@ -215,3 +215,82 @@ describe('photo and thumb', () => {
     expect(getOrCreate).toHaveBeenCalledWith('al', 'a.jpg');
   });
 });
+
+describe('cache headers', () => {
+  const NO_STORE = 'private, no-store';
+
+  it('marks the /photo 302 redirect as no-store', async () => {
+    const app = createApp(makeDeps().deps);
+    const res = await app.request('/photo/al/a.jpg', alice);
+    expect(res.status).toBe(302);
+    expect(res.headers.get('cache-control')).toBe(NO_STORE);
+  });
+
+  it.each(['/thumb/secret/s.jpg', '/photo/al/missing.jpg', '/cover/empty', '/nope'])(
+    'marks 404 %s as no-store',
+    async (url) => {
+      const app = createApp(makeDeps().deps);
+      const res = await app.request(url, alice);
+      expect(res.status).toBe(404);
+      expect(res.headers.get('cache-control')).toBe(NO_STORE);
+    },
+  );
+
+  it('marks a 404 from a failed thumbnail as no-store', async () => {
+    const app = createApp(makeDeps({ thumb: null }).deps);
+    const res = await app.request('/thumb/al/a.jpg', alice);
+    expect(res.status).toBe(404);
+    expect(res.headers.get('cache-control')).toBe(NO_STORE);
+  });
+
+  it('marks HTML pages as no-store', async () => {
+    const app = createApp(makeDeps().deps);
+    for (const url of ['/', '/a/al']) {
+      const res = await app.request(url, alice);
+      expect(res.status, url).toBe(200);
+      expect(res.headers.get('cache-control'), url).toBe(NO_STORE);
+    }
+  });
+
+  it('marks 403 (no token) as no-store, including image-like URLs', async () => {
+    const app = createApp(makeDeps().deps);
+    for (const url of ['/', '/photo/al/a.jpg', '/thumb/al/a.jpg']) {
+      const res = await app.request(url);
+      expect(res.status, url).toBe(403);
+      expect(res.headers.get('cache-control'), url).toBe(NO_STORE);
+    }
+  });
+
+  it('marks 500 as no-store', async () => {
+    const { deps } = makeDeps();
+    deps.policies = { get: async () => Promise.reject(new Error('network')) };
+    const app = createApp(deps);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const res = await app.request('/a/al', alice);
+    expect(res.status).toBe(500);
+    expect(res.headers.get('cache-control')).toBe(NO_STORE);
+    vi.restoreAllMocks();
+  });
+
+  it('keeps the private max-age header on successful thumbnails and covers', async () => {
+    const app = createApp(makeDeps().deps);
+    for (const url of ['/thumb/al/a.jpg', '/cover/al']) {
+      const res = await app.request(url, alice);
+      expect(res.status, url).toBe(200);
+      expect(res.headers.get('cache-control'), url).toBe('private, max-age=604800');
+    }
+  });
+
+  it('serves static assets without a token with a short public cache', async () => {
+    const app = createApp(makeDeps().deps);
+    const res = await app.request('/static/style.css');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('public, max-age=300');
+  });
+
+  it('marks a missing static asset as no-store', async () => {
+    const app = createApp(makeDeps().deps);
+    const res = await app.request('/static/missing.css');
+    expect(res.headers.get('cache-control')).toBe(NO_STORE);
+  });
+});

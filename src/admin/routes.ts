@@ -11,7 +11,7 @@ import {
   type PolicyRead,
 } from '../access.js';
 import type { EditResult } from '../policy-editor.js';
-import { accessKey, albumPrefix, isAlbumName, isImageFile, isSafeName, originalKey, thumbKey } from '../keys.js';
+import { accessKey, albumPrefix, isAlbumName, isImageFile, isSafeName, originalKey, thumbKey, thumbsPrefix } from '../keys.js';
 import { notFoundPage } from '../views.js';
 import { adminAlbumPage, adminListPage } from './views.js';
 
@@ -209,7 +209,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     const failed = editFailure(c, await deps.editor.update((p) => removeAlbum(p, album)));
     if (failed) return failed;
     await storage.deletePrefix(albumPrefix(cfg, album));
-    await storage.deletePrefix(`${cfg.rootPrefix}_thumbs/${album}/`);
+    await storage.deletePrefix(thumbsPrefix(cfg, album));
     storage.invalidateAlbums();
     storage.invalidateImages(album);
     return c.json({});

@@ -13,21 +13,32 @@
     messageEl.hidden = !text;
   }
 
+  var LOST = 'Mất kết nối hoặc phiên đăng nhập đã hết hạn — tải lại trang';
+
   function api(method, url, body) {
     return fetch(url, {
       method: method,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body === undefined ? {} : body),
     }).then(function (res) {
-      return res.json().catch(function () { return {}; }).then(function (data) {
-        if (!res.ok) {
-          var text = (data && data.error) || 'Lỗi, thử lại';
-          showMessage(text);
-          throw new Error(text);
-        }
-        showMessage('');
-        return data;
-      });
+      return res.json().then(function (data) { return { res: res, data: data }; }, function () { return { res: res, data: null }; });
+    }).catch(function () {
+      showMessage(LOST);
+      throw new Error(LOST);
+    }).then(function (r) {
+      // A non-JSON body (e.g. a login redirect page) means the session is gone.
+      if (r.data === null && r.res.ok) {
+        showMessage(LOST);
+        throw new Error(LOST);
+      }
+      var data = r.data || {};
+      if (!r.res.ok) {
+        var text = data.error || 'Lỗi, thử lại';
+        showMessage(text);
+        throw new Error(text);
+      }
+      showMessage('');
+      return data;
     });
   }
 
@@ -240,6 +251,8 @@
       };
       xhr.onload = function () { done(xhr.status >= 200 && xhr.status < 300); };
       xhr.onerror = function () { done(false); };
+      xhr.onabort = function () { done(false); };
+      xhr.ontimeout = function () { done(false); };
       xhr.send(fd);
     };
 
@@ -296,6 +309,10 @@
         ev.preventDefault();
         if (!disabled) fileInput.click();
       }
+    });
+    // A drop that misses the dropzone must not navigate the tab to the image.
+    ['dragover', 'drop'].forEach(function (type) {
+      window.addEventListener(type, function (ev) { ev.preventDefault(); });
     });
     ['dragenter', 'dragover'].forEach(function (type) {
       dropzone.addEventListener(type, function (ev) {

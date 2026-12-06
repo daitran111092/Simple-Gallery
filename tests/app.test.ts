@@ -106,6 +106,16 @@ describe('GET /', () => {
     expect(body).not.toContain('secret');
   });
 
+  it('renders the astronaut layout: fonts, brand, decor and its script', async () => {
+    const app = createApp(makeDeps().deps);
+    const body = await (await app.request('/', alice)).text();
+    expect(body).toContain('fonts.googleapis.com/css2?family=Fredoka');
+    expect(body).toContain('<div class="decor" aria-hidden="true">');
+    expect(body).toContain('<canvas id="sky"></canvas>');
+    expect(body).toContain('<script src="/static/decor.js" defer></script>');
+    expect(body).toMatch(/<a class="brand" href="\/">[\s\S]*Photos<\/a>/);
+  });
+
   it('shows an empty state for a user with no grants', async () => {
     const app = createApp(makeDeps().deps);
     const res = await app.request('/', as('t-stranger'));

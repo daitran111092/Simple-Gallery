@@ -1,5 +1,6 @@
-import { html } from 'hono/html';
+import { html, raw } from 'hono/html';
 import type { HtmlEscapedString } from 'hono/utils/html';
+import { BRAND_LOGO, decorHtml } from './decor.js';
 
 type Html = HtmlEscapedString | Promise<HtmlEscapedString>;
 
@@ -18,12 +19,16 @@ export function layout(title: string, email: string | null, body: Html, opts: La
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${title}</title>
+<title>${title} · Photos</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Be+Vietnam+Pro:wght@400;500;600&display=swap">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+${decorHtml()}
 <header>
-<a class="home" href="/">Thư viện ảnh</a>
+<a class="brand" href="/">${raw(BRAND_LOGO)}Photos</a>
 ${email === null
   ? ''
   : html`<span class="user">${opts.admin ? html`<a href="/admin">Quản lý</a> ` : ''}<span class="email">${email}</span> <a href="/cdn-cgi/access/logout">Đăng xuất</a></span>`}
@@ -31,6 +36,7 @@ ${email === null
 <main>
 ${body}
 </main>
+<script src="/static/decor.js" defer></script>
 <script src="/static/gallery.js" defer></script>
 ${opts.script ? html`<script src="${opts.script}" defer></script>
 ` : ''}</body>

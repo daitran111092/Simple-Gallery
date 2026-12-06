@@ -391,7 +391,7 @@ describe('GET /admin/a/:album', () => {
     expect(body).toContain(`src="/thumb/${WEIRD_ENC}/${FILE_ENC}"`);
     expect(body).toContain('data-file="ảnh 50%.jpg"');
     expect(body).toContain('src="/static/admin.js"');
-    expect(body).toContain(`<a href="/a/${WEIRD_ENC}">Xem album</a>`);
+    expect(body).toContain(`<a href="/a/${WEIRD_ENC}">View album</a>`);
     expect(body).not.toContain('class="banner"');
   });
 

@@ -42,7 +42,7 @@ export function adminAlbumPage(
   const off = banner === null ? '' : html` disabled`;
   const body = html`<p><a href="/admin">← Manage albums</a></p>
 <h1>${album}</h1>
-<p><a href="${path('a', album)}">Xem album</a></p>
+<p><a href="${path('a', album)}">View album</a></p>
 ${banners(banner)}
 <p id="admin-message" class="admin-message" role="status" hidden></p>
 <section id="viewers" data-album="${album}">

@@ -8,6 +8,9 @@ import {
   DeleteObjectsCommand,
   HeadObjectCommand,
   CopyObjectCommand,
+  CreateMultipartUploadCommand,
+  UploadPartCommand,
+  CompleteMultipartUploadCommand,
   NoSuchKey,
 } from '@aws-sdk/client-s3';
 import { Storage } from '../src/storage.js';
@@ -280,6 +283,37 @@ describe('Storage admin methods', () => {
       ContentType: 'image/jpeg',
       StorageClass: 'GLACIER_IR',
     });
+  });
+
+  it('uploadFile with ifNoneMatch sends IfNoneMatch and maps a 412 to conflict', async () => {
+    mock.on(PutObjectCommand).resolves({});
+    expect(await st().uploadFile('al/a.jpg', Buffer.alloc(10), 'image/jpeg', 'GLACIER_IR', { ifNoneMatch: '*' })).toBe(
+      'ok',
+    );
+    expect(mock.commandCalls(PutObjectCommand)[0]!.args[0].input.IfNoneMatch).toBe('*');
+    for (const code of [412, 409]) {
+      mock.on(PutObjectCommand).rejects(Object.assign(new Error('x'), { $metadata: { httpStatusCode: code } }));
+      expect(
+        await st().uploadFile('al/a.jpg', Buffer.alloc(10), 'image/jpeg', 'GLACIER_IR', { ifNoneMatch: '*' }),
+      ).toBe('conflict');
+    }
+    mock.on(PutObjectCommand).rejects(Object.assign(new Error('x'), { $metadata: { httpStatusCode: 500 } }));
+    await expect(st().uploadFile('al/a.jpg', Buffer.alloc(10), 'image/jpeg')).rejects.toThrow();
+  });
+
+  it('uploadFile without options sends no IfNoneMatch', async () => {
+    mock.on(PutObjectCommand).resolves({});
+    expect(await st().uploadFile('al/a.jpg', Buffer.alloc(10), 'image/jpeg')).toBe('ok');
+    expect(mock.commandCalls(PutObjectCommand)[0]!.args[0].input.IfNoneMatch).toBeUndefined();
+  });
+
+  it('uploadFile with ifNoneMatch puts the condition on the multipart completion', async () => {
+    mock.on(CreateMultipartUploadCommand).resolves({ UploadId: 'u1' });
+    mock.on(UploadPartCommand).resolves({ ETag: '"e"' });
+    mock.on(CompleteMultipartUploadCommand).resolves({});
+    const big = Buffer.alloc(9 * 1024 * 1024);
+    expect(await st().uploadFile('al/big.jpg', big, 'image/jpeg', 'GLACIER_IR', { ifNoneMatch: '*' })).toBe('ok');
+    expect(mock.commandCalls(CompleteMultipartUploadCommand)[0]!.args[0].input.IfNoneMatch).toBe('*');
   });
 
   it('presignGet sets an attachment Content-Disposition when downloadName is given', async () => {

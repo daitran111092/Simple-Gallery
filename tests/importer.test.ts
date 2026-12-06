@@ -26,9 +26,12 @@ function fakeStorage(initial: Record<string, Buffer | Entry> = {}, albums: strin
       .filter(([k]) => k.startsWith(prefix))
       .map(([key, e]) => ({ key, size: e.body.length, storageClass: e.storageClass })),
   );
-  const uploadFile = vi.fn(async (k: string, b: Buffer, _ct: string, sc?: 'GLACIER_IR') => {
-    m.set(k, { body: b, storageClass: sc ?? 'STANDARD' });
-  });
+  const uploadFile = vi.fn(
+    async (k: string, b: Buffer, _ct: string, sc?: 'GLACIER_IR', _o?: { ifNoneMatch?: '*' }): Promise<'ok' | 'conflict'> => {
+      m.set(k, { body: b, storageClass: sc ?? 'STANDARD' });
+      return 'ok';
+    },
+  );
   const put = vi.fn(async (k: string, b: Buffer, _ct: string) => {
     m.set(k, { body: b, storageClass: 'STANDARD' });
   });
@@ -74,8 +77,8 @@ describe('importFolder', () => {
 
     expect(st.createAlbumMarker).toHaveBeenCalledWith('Trip');
     expect(st.uploadFile).toHaveBeenCalledTimes(2);
-    expect(st.uploadFile).toHaveBeenCalledWith('root/Trip/a.jpg', a, 'image/jpeg', 'GLACIER_IR');
-    expect(st.uploadFile).toHaveBeenCalledWith('root/Trip/B.JPEG', b, 'image/jpeg', 'GLACIER_IR');
+    expect(st.uploadFile).toHaveBeenCalledWith('root/Trip/a.jpg', a, 'image/jpeg', 'GLACIER_IR', { ifNoneMatch: '*' });
+    expect(st.uploadFile).toHaveBeenCalledWith('root/Trip/B.JPEG', b, 'image/jpeg', 'GLACIER_IR', { ifNoneMatch: '*' });
     expect(st.put).toHaveBeenCalledWith('root/_views/Trip/a.jpg', expect.any(Buffer), 'image/jpeg');
     expect(st.put).toHaveBeenCalledWith('root/_views/Trip/B.JPEG', expect.any(Buffer), 'image/jpeg');
     expect(st.put).toHaveBeenCalledWith('root/_thumbs/Trip/a.jpg.webp', expect.any(Buffer), 'image/webp');
@@ -157,13 +160,37 @@ describe('importFolder', () => {
     expect(sum.uploaded).toBe(1);
   });
 
+  it('an original that appears after the listing is not overwritten: conflict, no renditions', async () => {
+    const st = fakeStorage();
+    st.uploadFile.mockImplementation(async (k: string) => (k.endsWith('/a.jpg') ? 'conflict' : 'ok'));
+    const fs = fakeFs({ 'a.jpg': await jpeg(), 'b.jpg': await jpeg() });
+    const sum = await run(st, fs);
+    for (const call of st.uploadFile.mock.calls) expect(call[4]).toEqual({ ifNoneMatch: '*' });
+    expect(sum.conflicts).toEqual(['a.jpg']);
+    expect(st.put).not.toHaveBeenCalledWith('root/_views/Trip/a.jpg', expect.anything(), expect.anything());
+    expect(st.put).not.toHaveBeenCalledWith('root/_thumbs/Trip/a.jpg.webp', expect.anything(), expect.anything());
+    expect(st.put).toHaveBeenCalledTimes(2);
+    expect(sum.uploaded).toBe(1);
+  });
+
+  it('logs one line for a file that is already up to date', async () => {
+    const st = fakeStorage();
+    const fs = fakeFs({ 'a.jpg': await jpeg() });
+    await run(st, fs);
+    const lines: string[] = [];
+    await importFolder({ dir: DIR, album: 'Trip', storage: st, cfg, ...fs, log: (l) => lines.push(l) });
+    expect(lines).toContain('a.jpg: up to date');
+  });
+
   it('a file that cannot be read is listed in failed; others still processed', async () => {
     const st = fakeStorage();
     const fs = fakeFs({ 'bad.jpg': await jpeg(), 'good.jpg': await jpeg() }, ['bad.jpg']);
     const sum = await run(st, fs);
     expect(sum.failed).toEqual(['bad.jpg']);
     expect(sum.uploaded).toBe(1);
-    expect(st.uploadFile).toHaveBeenCalledWith('root/Trip/good.jpg', expect.any(Buffer), 'image/jpeg', 'GLACIER_IR');
+    expect(st.uploadFile).toHaveBeenCalledWith('root/Trip/good.jpg', expect.any(Buffer), 'image/jpeg', 'GLACIER_IR', {
+      ifNoneMatch: '*',
+    });
     expect(st.m.has('root/Trip/bad.jpg')).toBe(false);
   });
 

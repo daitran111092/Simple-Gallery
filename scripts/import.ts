@@ -23,5 +23,12 @@ const cfg = loadConfig({
 });
 const storage = new Storage(new S3Client({ region: cfg.awsRegion }), cfg);
 
-const summary = await importFolder({ dir, album, storage, cfg });
+let summary;
+try {
+  summary = await importFolder({ dir, album, storage, cfg });
+} catch (err) {
+  // Invalid album name, unreadable folder or a failed listing: nothing was imported.
+  console.error(`import: ${(err as Error).message}`);
+  process.exit(2);
+}
 if (summary.conflicts.length > 0 || summary.failed.length > 0) process.exitCode = 1;

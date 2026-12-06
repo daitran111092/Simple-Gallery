@@ -93,7 +93,12 @@ export async function importFolder(opts: {
     const oKey = originalKey(cfg, album, name);
     const existing = originalByKey.get(oKey);
     if (!existing) {
-      await storage.uploadFile(oKey, await local(), 'image/jpeg', 'GLACIER_IR');
+      // If-None-Match: an original that appeared after the up-front listing (e.g. a web upload) is never overwritten.
+      if ((await storage.uploadFile(oKey, await local(), 'image/jpeg', 'GLACIER_IR', { ifNoneMatch: '*' })) === 'conflict') {
+        summary.conflicts.push(name);
+        log(`${name}: CONFLICT, an original appeared in storage during the import; left untouched`);
+        return;
+      }
       summary.uploaded++;
       acted = true;
       log(`${name}: uploaded original (GLACIER_IR)`);
@@ -127,7 +132,10 @@ export async function importFolder(opts: {
       log(`${name}: created thumbnail`);
     }
 
-    if (!acted) summary.skipped++;
+    if (!acted) {
+      summary.skipped++;
+      log(`${name}: up to date`);
+    }
   }
 
   await Promise.all(

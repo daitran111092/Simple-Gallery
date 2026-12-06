@@ -20,6 +20,15 @@ function isNotFound(err: unknown): boolean {
   return e?.name === 'NoSuchKey' || e?.$metadata?.httpStatusCode === 404;
 }
 
+/** A conditional write lost: the If-Match/If-None-Match precondition failed or raced another write. */
+function isPreconditionConflict(err: unknown): boolean {
+  const e = err as { name?: string; $metadata?: { httpStatusCode?: number } };
+  const status = e?.$metadata?.httpStatusCode;
+  return (
+    status === 412 || status === 409 || e?.name === 'PreconditionFailed' || e?.name === 'ConditionalRequestConflict'
+  );
+}
+
 function rfc5987(name: string): string {
   return encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 }
@@ -174,19 +183,28 @@ export class Storage {
     body: Buffer,
     contentType: string,
     storageClass?: 'GLACIER_IR',
-  ): Promise<void> => {
-    await new Upload({
-      client: this.s3,
-      queueSize: 4,
-      partSize: 8 * 1024 * 1024,
-      params: {
-        Bucket: this.cfg.bucket,
-        Key: key,
-        Body: body,
-        ContentType: contentType,
-        StorageClass: storageClass,
-      },
-    }).done();
+    opts: { ifNoneMatch?: '*' } = {},
+  ): Promise<'ok' | 'conflict'> => {
+    try {
+      // lib-storage passes params to both PutObject and CompleteMultipartUpload, so the condition covers both paths.
+      await new Upload({
+        client: this.s3,
+        queueSize: 4,
+        partSize: 8 * 1024 * 1024,
+        params: {
+          Bucket: this.cfg.bucket,
+          Key: key,
+          Body: body,
+          ContentType: contentType,
+          StorageClass: storageClass,
+          IfNoneMatch: opts.ifNoneMatch,
+        },
+      }).done();
+      return 'ok';
+    } catch (err) {
+      if (opts.ifNoneMatch && isPreconditionConflict(err)) return 'conflict';
+      throw err;
+    }
   };
 
   readTextWithEtag = async (key: string): Promise<{ text: string; etag: string } | null> => {
@@ -218,16 +236,7 @@ export class Storage {
       );
       return 'ok';
     } catch (err) {
-      const e = err as { name?: string; $metadata?: { httpStatusCode?: number } };
-      const status = e?.$metadata?.httpStatusCode;
-      if (
-        status === 412 ||
-        status === 409 ||
-        e?.name === 'PreconditionFailed' ||
-        e?.name === 'ConditionalRequestConflict'
-      ) {
-        return 'conflict';
-      }
+      if (isPreconditionConflict(err)) return 'conflict';
       throw err;
     }
   };

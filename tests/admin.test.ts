@@ -30,14 +30,14 @@ function makeDeps(
 ) {
   const log: string[] = [];
   const mutated: { policy: Policy | null } = { policy: null };
-  const policy: Policy = {
+  let policy: Policy = {
     admins: new Set(['admin@x.com']),
     users: new Map([
       ['alice@x.com', new Set(['al'])],
       ['bob@x.com', new Set(['al', 'empty'])],
     ]),
   };
-  const read: PolicyRead =
+  const readNow = (): PolicyRead =>
     opts.read === 'invalid'
       ? { state: 'invalid', etag: 'e' }
       : opts.read === 'missing'
@@ -61,11 +61,13 @@ function makeDeps(
       return 0;
     }),
     presignUpload: vi.fn(async (_key: string, _type: string) => ({ url: 'u', fields: {} })),
-    readForWrite: vi.fn(async () => read),
+    readForWrite: vi.fn(async () => readNow()),
     update: vi.fn(async (m: (p: Policy) => Policy) => {
       log.push('update');
       mutated.policy = m(policy);
-      return opts.edit ?? ('ok' as EditResult);
+      const result = opts.edit ?? ('ok' as EditResult);
+      if (result === 'ok') policy = mutated.policy; // stateful: later reads see the change
+      return result;
     }),
   };
   const listAlbums = vi.fn(async () => Object.keys(images));
@@ -404,7 +406,7 @@ describe('viewers API', () => {
     );
     expect(res.status).toBe(200);
     expect(mutated.policy!.users.get('bob@x.com')).toEqual(new Set(['al', 'empty', WEIRD]));
-    expect(await res.json()).toEqual({ viewers: [] });
+    expect(await res.json()).toEqual({ viewers: ['bob@x.com'] });
   });
 
   it('rejects an invalid email → 400', async () => {
@@ -438,7 +440,7 @@ describe('viewers API', () => {
     const res = await app.request('/admin/api/albums/al/viewers/Bob%40x.com', del('t-admin'));
     expect(res.status).toBe(200);
     expect(mutated.policy!.users.get('bob@x.com')).toEqual(new Set(['empty']));
-    expect(await res.json()).toEqual({ viewers: ['alice@x.com', 'bob@x.com'] });
+    expect(await res.json()).toEqual({ viewers: ['alice@x.com'] });
   });
 });
 

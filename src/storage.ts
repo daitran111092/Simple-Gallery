@@ -172,6 +172,7 @@ export class Storage {
   };
 
   deletePrefix = async (prefix: string): Promise<number> => {
+    if (!prefix || !prefix.endsWith('/')) throw new Error(`Refusing to delete prefix: ${JSON.stringify(prefix)}`);
     const { keys } = await this.listAll(prefix, false);
     await this.deleteKeys(keys);
     return keys.length;

@@ -11,7 +11,7 @@ import {
   type PolicyRead,
 } from '../access.js';
 import type { EditResult } from '../policy-editor.js';
-import { albumPrefix, isAlbumName, isImageFile, isSafeName, originalKey, thumbKey } from '../keys.js';
+import { accessKey, albumPrefix, isAlbumName, isImageFile, isSafeName, originalKey, thumbKey } from '../keys.js';
 import { notFoundPage } from '../views.js';
 import { adminAlbumPage, adminListPage } from './views.js';
 
@@ -108,6 +108,12 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     return viewersOf(read.state === 'ok' ? read.policy : null, album);
   };
 
+  /** Admin pages must never be framed (clickjacking). */
+  app.use('*', async (c, next) => {
+    await next();
+    c.header('X-Frame-Options', 'DENY');
+    c.header('Content-Security-Policy', "frame-ancestors 'none'");
+  });
   app.use('*', requireAdmin);
   app.use('*', requireSameOrigin);
 
@@ -130,7 +136,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     if (blocked) return blocked;
     const body: unknown = await c.req.json().catch(() => null);
     const name = (body as { name?: unknown } | null)?.name;
-    if (typeof name !== 'string' || name.length > MAX_ALBUM_NAME || name.includes('${') || !isAlbumName(name)) {
+    if (typeof name !== 'string' || name.length > MAX_ALBUM_NAME || name.includes('${') || name !== name.trim() || !isAlbumName(name)) {
       return c.json({ error: 'Tên album không hợp lệ' }, 400);
     }
     if (await adminAlbum(name)) return c.json({ error: 'Album đã tồn tại' }, 409);
@@ -196,6 +202,9 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     if ((body as { confirm?: unknown } | null)?.confirm !== album) {
       return c.json({ error: 'Tên xác nhận không khớp' }, 400);
     }
+    if (accessKey(cfg).startsWith(albumPrefix(cfg, album))) {
+      return c.json({ error: 'Không thể xoá thư mục chứa access.yaml' }, 409);
+    }
     // Grants first: a failed/conflicting policy write must leave the data untouched.
     const failed = editFailure(c, await deps.editor.update((p) => removeAlbum(p, album)));
     if (failed) return failed;
@@ -233,6 +242,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
 
     const taken = new Set(await storage.listImagesFresh(album));
     const results: UploadResult[] = [];
+    const staleThumbs: string[] = [];
     for (const { name, size, type } of items) {
       const fail = (error: string) => results.push({ name, ok: false, error });
       // S3 presigned POST treats ${...} anywhere in the key as a substitution variable.
@@ -243,10 +253,13 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
       else if (taken.has(name)) fail('Đã tồn tại');
       else {
         taken.add(name);
+        staleThumbs.push(thumbKey(cfg, album, name));
         const { url, fields } = await storage.presignUpload(originalKey(cfg, album, name), type);
         results.push({ name, ok: true, url, fields });
       }
     }
+    // A same-named original deleted outside the app may have left a thumbnail behind.
+    if (staleThumbs.length > 0) await storage.deleteKeys(staleThumbs);
     return c.json({ results });
   });
 

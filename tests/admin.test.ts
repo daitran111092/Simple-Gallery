@@ -26,7 +26,12 @@ const images: Record<string, string[]> = {
 };
 
 function makeDeps(
-  opts: { read?: PolicyRead['state']; publicOrigin?: string | null; edit?: EditResult } = {},
+  opts: {
+    read?: PolicyRead['state'];
+    publicOrigin?: string | null;
+    edit?: EditResult;
+    accessFileKey?: string;
+  } = {},
 ) {
   const log: string[] = [];
   const mutated: { policy: Policy | null } = { policy: null };
@@ -45,6 +50,7 @@ function makeDeps(
         : { state: 'ok', policy, etag: 'e' };
   const cfg: Config = {
     ...baseCfg,
+    accessFileKey: opts.accessFileKey ?? baseCfg.accessFileKey,
     publicOrigin: opts.publicOrigin === null ? undefined : (opts.publicOrigin ?? ORIGIN),
   };
   const spies = {
@@ -166,6 +172,8 @@ describe('GET /admin', () => {
     const res = await app.request('/admin', { headers: hdr('t-admin') });
     expect(res.status).toBe(200);
     expect(res.headers.get('cache-control')).toBe('private, no-store');
+    expect(res.headers.get('x-frame-options')).toBe('DENY');
+    expect(res.headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
     const body = await res.text();
     expect(body).toContain('href="/admin/a/al"');
     expect(body).toContain('2 ảnh');
@@ -248,7 +256,7 @@ describe('POST /admin/api/albums', () => {
     expect(spies.invalidateAlbums).toHaveBeenCalledTimes(1);
   });
 
-  it.each([['_x'], ['a/b'], ['..'], ['x'.repeat(101)], ['']])('rejects %j → 400', async (name) => {
+  it.each([['_x'], ['a/b'], ['..'], ['x'.repeat(101)], [''], [' x'], ['x '], ['\tx']])('rejects %j → 400', async (name) => {
     const { deps, spies } = makeDeps();
     const app = createApp(deps);
     const res = await app.request('/admin/api/albums', post('t-admin', { name }));
@@ -378,6 +386,7 @@ describe('GET /admin/a/:album', () => {
     expect(body).toContain(`src="/thumb/${WEIRD_ENC}/${FILE_ENC}"`);
     expect(body).toContain('data-file="ảnh 50%.jpg"');
     expect(body).toContain('src="/static/admin.js"');
+    expect(body).toContain(`<a href="/a/${WEIRD_ENC}">Xem album</a>`);
     expect(body).not.toContain('class="banner"');
   });
 
@@ -493,6 +502,15 @@ describe('DELETE album', () => {
     }
   });
 
+  it('refuses when access.yaml lives inside the album prefix → 409, nothing called', async () => {
+    const { deps, spies } = makeDeps({ accessFileKey: 'al/access.yaml' });
+    const app = createApp(deps);
+    const res = await app.request('/admin/api/albums/al', del('t-admin', { confirm: 'al' }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'Không thể xoá thư mục chứa access.yaml' });
+    expectNoWrites(spies);
+  });
+
   it.each([['conflict'], ['invalid']] as const)('editor %s → 409, no deletes', async (edit) => {
     const { deps, spies } = makeDeps({ edit });
     const app = createApp(deps);
@@ -546,6 +564,21 @@ describe('POST uploads', () => {
       ['al/top.jpg', 'image/jpeg'],
     ]);
     expect(spies.listImagesFresh).toHaveBeenCalledWith('al');
+  });
+
+  it('deletes leftover thumbnails only for presigned files', async () => {
+    const { deps, spies } = makeDeps();
+    const app = createApp(deps);
+    await app.request(...up('al', [f('new.jpg'), f('a.jpg'), f('bad.txt')]));
+    expect(spies.deleteKeys).toHaveBeenCalledTimes(1);
+    expect(spies.deleteKeys).toHaveBeenCalledWith(['_thumbs/al/new.jpg.webp']);
+  });
+
+  it('no presigned files → no thumbnail cleanup', async () => {
+    const { deps, spies } = makeDeps();
+    const app = createApp(deps);
+    await app.request(...up('al', [f('a.jpg')]));
+    expect(spies.deleteKeys).not.toHaveBeenCalled();
   });
 
   it('album name containing ${ → every file rejected, nothing presigned', async () => {

@@ -208,6 +208,12 @@ describe('Storage admin methods', () => {
     expect(sizes).toEqual([1000, 1000, 500]);
   });
 
+  it.each([[''], ['p/al']])('deletePrefix refuses prefix %j without touching S3', async (prefix) => {
+    await expect(st().deletePrefix(prefix)).rejects.toThrow();
+    expect(mock.commandCalls(ListObjectsV2Command)).toHaveLength(0);
+    expect(mock.commandCalls(DeleteObjectsCommand)).toHaveLength(0);
+  });
+
   it('deleteKeys throws when the response lists Errors', async () => {
     mock.on(DeleteObjectsCommand).resolves({ Errors: [{ Key: 'x' }] });
     await expect(st().deleteKeys(['x'])).rejects.toThrow();

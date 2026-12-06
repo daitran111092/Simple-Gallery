@@ -1,6 +1,7 @@
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { Config } from '../config.js';
 import type { Storage } from '../storage.js';
+import type { Processor } from '../processor.js';
 import {
   grantViewer,
   isAdmin,
@@ -11,7 +12,7 @@ import {
   type PolicyRead,
 } from '../access.js';
 import type { EditResult } from '../policy-editor.js';
-import { accessKey, albumPrefix, isAlbumName, isImageFile, isSafeName, originalKey, thumbKey, thumbsPrefix } from '../keys.js';
+import { accessKey, albumPrefix, isAlbumName, isImageFile, isSafeName, originalKey, thumbKey, thumbsPrefix, viewKey, viewsPrefix } from '../keys.js';
 import { notFoundPage } from '../views.js';
 import { adminAlbumPage, adminListPage } from './views.js';
 
@@ -31,6 +32,7 @@ export interface AdminDeps {
   >;
   policies: { get(): Promise<Policy | null>; readForWrite(): Promise<PolicyRead> };
   editor: { update(m: (p: Policy) => Policy): Promise<EditResult> };
+  processor: Pick<Processor, 'enqueue' | 'pending' | 'forget'>;
 }
 
 type Env = { Variables: { email: string } };
@@ -44,7 +46,7 @@ const MAX_UPLOAD_FILES = 50;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function adminRoutes(deps: AdminDeps): Hono<Env> {
-  const { cfg, storage, policies } = deps;
+  const { cfg, storage, policies, processor } = deps;
   const app = new Hono<Env>();
 
   /** Non-admins get the same 404 as an unknown page, before any S3 call. */
@@ -151,7 +153,8 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     const read = await policies.readForWrite();
     const viewers = viewersOf(read.state === 'ok' ? read.policy : null, album);
     const files = await storage.listImages(album);
-    return c.html(adminAlbumPage(c.var.email, album, viewers, files, banner(read)));
+    const pending = (await processor.pending(album)).length;
+    return c.html(adminAlbumPage(c.var.email, album, viewers, files, banner(read), pending));
   });
 
   app.post('/api/albums/:album/viewers', async (c) => {
@@ -188,8 +191,13 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     if (!(await storage.listImages(album)).includes(file)) {
       return c.json({ error: 'Không tìm thấy ảnh' }, 404);
     }
-    await storage.deleteKeys([originalKey(cfg, album, file), thumbKey(cfg, album, file)]);
+    await storage.deleteKeys([
+      originalKey(cfg, album, file),
+      thumbKey(cfg, album, file),
+      viewKey(cfg, album, file),
+    ]);
     storage.invalidateImages(album);
+    processor.forget(album, file);
     return c.json({});
   });
 
@@ -210,8 +218,10 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     if (failed) return failed;
     await storage.deletePrefix(albumPrefix(cfg, album));
     await storage.deletePrefix(thumbsPrefix(cfg, album));
+    await storage.deletePrefix(viewsPrefix(cfg, album));
     storage.invalidateAlbums();
     storage.invalidateImages(album);
+    processor.forget(album);
     return c.json({});
   });
 
@@ -261,6 +271,29 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     // A same-named original deleted outside the app may have left a thumbnail behind.
     if (staleThumbs.length > 0) await storage.deleteKeys(staleThumbs);
     return c.json({ results });
+  });
+
+  // Queues view generation + archiving; does not touch access.yaml, so no writeGate.
+  app.post('/api/albums/:album/process', async (c) => {
+    const album = c.req.param('album');
+    if (!(await adminAlbum(album))) return albumNotFound(c);
+    const body: unknown = await c.req.json().catch(() => null);
+    const requested = (body as { files?: unknown } | null)?.files;
+    let files: string[];
+    if (requested === undefined) {
+      files = await processor.pending(album);
+    } else {
+      const inAlbum = new Set(await storage.listImagesFresh(album));
+      if (
+        !Array.isArray(requested) ||
+        requested.length > MAX_UPLOAD_FILES ||
+        !requested.every((f): f is string => typeof f === 'string' && inAlbum.has(f))
+      ) {
+        return c.json({ error: 'Danh sách file không hợp lệ' }, 400);
+      }
+      files = requested;
+    }
+    return c.json({ queued: processor.enqueue(album, files) }, 202);
   });
 
   app.post('/api/albums/:album/refresh', async (c) => {

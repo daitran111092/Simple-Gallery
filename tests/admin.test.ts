@@ -31,6 +31,7 @@ function makeDeps(
     publicOrigin?: string | null;
     edit?: EditResult;
     accessFileKey?: string;
+    pending?: string[];
   } = {},
 ) {
   const log: string[] = [];
@@ -68,6 +69,9 @@ function makeDeps(
     }),
     presignUpload: vi.fn(async (_key: string, _type: string) => ({ url: 'u', fields: {} })),
     readForWrite: vi.fn(async () => readNow()),
+    enqueue: vi.fn((_album: string, files: string[]) => files.length),
+    pending: vi.fn(async (_album: string) => opts.pending ?? []),
+    forget: vi.fn((_album: string, _file?: string) => {}),
     update: vi.fn(async (m: (p: Policy) => Policy) => {
       log.push('update');
       mutated.policy = m(policy);
@@ -101,6 +105,7 @@ function makeDeps(
       },
       policies: { get: async () => policy, readForWrite: spies.readForWrite },
       editor: { update: spies.update },
+      processor: { enqueue: spies.enqueue, pending: spies.pending, forget: spies.forget },
     },
   };
   return { deps, spies, listAlbums, log, mutated };
@@ -405,6 +410,59 @@ describe('GET /admin/a/:album', () => {
   });
 });
 
+describe('GET /admin/a/:album pending', () => {
+  it('shows the pending count and process button', async () => {
+    const app = createApp(makeDeps({ pending: ['a.jpg', 'b.jpg', 'c.jpg'] }).deps);
+    const body = await (await app.request('/admin/a/al', { headers: hdr('t-admin') })).text();
+    expect(body).toContain('3 ảnh chưa xử lý');
+    expect(body).toContain('id="process-pending"');
+    expect(body).toContain('Xử lý ngay');
+  });
+
+  it('shows neither when nothing is pending', async () => {
+    const app = createApp(makeDeps().deps);
+    const body = await (await app.request('/admin/a/al', { headers: hdr('t-admin') })).text();
+    expect(body).not.toContain('chưa xử lý');
+    expect(body).not.toContain('process-pending');
+  });
+});
+
+describe('POST process', () => {
+  it('enqueues the listed files → 202', async () => {
+    const { deps, spies } = makeDeps();
+    const res = await createApp(deps).request('/admin/api/albums/al/process', post('t-admin', { files: ['a.jpg'] }));
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ queued: 1 });
+    expect(spies.enqueue).toHaveBeenCalledWith('al', ['a.jpg']);
+  });
+
+  it('files not in the album → 400, nothing queued', async () => {
+    const { deps, spies } = makeDeps();
+    const res = await createApp(deps).request('/admin/api/albums/al/process', post('t-admin', { files: ['nope.jpg'] }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'Danh sách file không hợp lệ' });
+    expect(spies.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('no files → enqueues the pending list', async () => {
+    const { deps, spies } = makeDeps({ pending: ['b.jpg'] });
+    const res = await createApp(deps).request('/admin/api/albums/al/process', post('t-admin', {}));
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ queued: 1 });
+    expect(spies.pending).toHaveBeenCalledWith('al');
+    expect(spies.enqueue).toHaveBeenCalledWith('al', ['b.jpg']);
+  });
+
+  it('non-admin → 404, wrong origin → 403', async () => {
+    const { deps, spies } = makeDeps();
+    const app = createApp(deps);
+    expect((await app.request('/admin/api/albums/al/process', post('t-alice', {}))).status).toBe(404);
+    const res = await app.request('/admin/api/albums/al/process', post('t-admin', {}, { Origin: 'https://evil.example' }));
+    expect(res.status).toBe(403);
+    expect(spies.enqueue).not.toHaveBeenCalled();
+  });
+});
+
 describe('viewers API', () => {
   it('adds a trimmed, lower-cased viewer and returns sorted viewers', async () => {
     const { deps, mutated } = makeDeps();
@@ -463,8 +521,10 @@ describe('DELETE photo', () => {
     expect(spies.deleteKeys).toHaveBeenCalledWith([
       `${WEIRD}/ảnh 50%.jpg`,
       `_thumbs/${WEIRD}/ảnh 50%.jpg.webp`,
+      `_views/${WEIRD}/ảnh 50%.jpg`,
     ]);
     expect(spies.invalidateImages).toHaveBeenCalledWith(WEIRD);
+    expect(spies.forget).toHaveBeenCalledWith(WEIRD, 'ảnh 50%.jpg');
   });
 
   it('file not in the album → 404, nothing deleted', async () => {
@@ -488,13 +548,14 @@ describe('DELETE album', () => {
     expectNoWrites(spies);
   });
 
-  it('removes grants, then the album prefix, then the thumbs prefix, then invalidates', async () => {
+  it('removes grants, then the album, thumbs and views prefixes, then invalidates', async () => {
     const { deps, spies, log } = makeDeps();
     const app = createApp(deps);
     const res = await app.request(`/admin/api/albums/${WEIRD_ENC}`, del('t-admin', { confirm: WEIRD }));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({});
-    expect(log).toEqual(['update', `deletePrefix:${WEIRD}/`, `deletePrefix:_thumbs/${WEIRD}/`]);
+    expect(log).toEqual(['update', `deletePrefix:${WEIRD}/`, `deletePrefix:_thumbs/${WEIRD}/`, `deletePrefix:_views/${WEIRD}/`]);
+    expect(spies.forget).toHaveBeenCalledWith(WEIRD);
     expect(spies.invalidateAlbums).toHaveBeenCalledTimes(1);
     expect(spies.invalidateImages).toHaveBeenCalledWith(WEIRD);
     for (const [prefix] of spies.deletePrefix.mock.calls) {

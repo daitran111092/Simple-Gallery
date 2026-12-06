@@ -65,6 +65,7 @@ const app = createApp({
     storage,
     policies: { get: async () => policy, readForWrite: read },
     editor: { update: async (m) => { policy = m(policy); return 'ok'; } },
+    processor: { enqueue: (_album, files) => files.length, pending: async () => [], forget: () => {} },
   },
 });
 

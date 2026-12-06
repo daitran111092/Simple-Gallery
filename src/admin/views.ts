@@ -35,6 +35,7 @@ export function adminAlbumPage(
   viewers: string[],
   files: string[],
   banner: string | null,
+  pending: number,
 ): HtmlEscapedString {
   const off = banner === null ? '' : html` disabled`;
   const body = html`<p><a href="/admin">← Quản lý album</a></p>
@@ -64,6 +65,9 @@ ${viewers.map(
 </section>
 <section id="photos" data-album="${album}">
 <h2>Ảnh (${files.length})</h2>
+${pending === 0
+  ? ''
+  : html`<p class="pending"><span>${pending} ảnh chưa xử lý</span> <button type="button" id="process-pending"${off}>Xử lý ngay</button></p>`}
 ${files.length === 0
   ? html`<p class="empty">Chưa có ảnh nào.</p>`
   : html`<div class="grid">

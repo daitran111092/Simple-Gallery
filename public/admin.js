@@ -160,6 +160,19 @@
     });
   }
 
+  // ---- Process pending photos ----
+  var processBtn = document.getElementById('process-pending');
+  if (processBtn && photosSection) {
+    processBtn.addEventListener('click', function () {
+      if (processBtn.disabled) return;
+      processBtn.disabled = true;
+      api('POST', API + '/' + encodeURIComponent(photosSection.getAttribute('data-album')) + '/process')
+        .then(function (data) { showMessage('Đã xếp hàng ' + data.queued + ' ảnh'); })
+        .catch(swallow)
+        .then(function () { processBtn.disabled = false; });
+    });
+  }
+
   // ---- Upload ----
   var uploadSection = document.getElementById('upload');
   var fileInput = document.getElementById('file-input');
@@ -175,6 +188,7 @@
     var active = 0;
     var pending = 0; // files accepted but not yet settled
     var succeeded = 0;
+    var succeededNames = [];
 
     var addEntry = function (file) {
       var li = el('li', 'upload-item');
@@ -199,7 +213,16 @@
       if (pending > 0) return;
       if (succeeded === 0) return;
       succeeded = 0;
-      api('POST', base + '/refresh').then(function () {
+      var names = succeededNames;
+      succeededNames = [];
+      // Fire-and-forget: processing is queued server-side; a failure only shows a message.
+      var queued = Promise.resolve();
+      for (var i = 0; i < names.length; i += MAX_BATCH) {
+        (function (chunk) {
+          queued = queued.then(function () { return api('POST', base + '/process', { files: chunk }); });
+        })(names.slice(i, i + MAX_BATCH));
+      }
+      queued.catch(swallow).then(function () { return api('POST', base + '/refresh'); }).then(function () {
         // Keep failed rows (with their retry buttons) visible; reload once all are fine.
         if (uploadList.querySelector('.error')) {
           showMessage('Một số ảnh lỗi — thử lại rồi tải lại trang để xem ảnh mới');
@@ -243,6 +266,7 @@
           entry.status.textContent = 'Xong';
           entry.li.classList.add('done');
           succeeded++;
+          succeededNames.push(entry.file.name);
           settle();
         } else {
           fail(entry, 'Lỗi upload');

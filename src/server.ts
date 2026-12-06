@@ -30,7 +30,7 @@ const app = createApp({
   thumbnailer,
   processor,
   verify,
-  admin: { storage, policies, editor: policyEditor },
+  admin: { storage, policies, editor: policyEditor, processor },
 });
 
 serve({ fetch: app.fetch, port: cfg.port }, (info) => {

@@ -143,27 +143,33 @@ export class PolicyStore {
     ttlMs = 60_000,
   ) {
     this.get = memo(ttlMs, async () => {
-      const r = await this.readForWrite();
-      if (r.state === 'missing') {
+      const res = await this.readTextWithEtag(key);
+      if (res === null) {
         console.error(`access policy ${key} not found; falling back to ADMIN_EMAILS only`);
         return null;
       }
-      if (r.state === 'invalid') {
-        console.error(`access policy ${key} invalid; falling back to ADMIN_EMAILS only`);
+      try {
+        return parsePolicy(res.text);
+      } catch (err) {
+        console.error(`access policy ${key} invalid; falling back to ADMIN_EMAILS only:`, err);
         return null;
       }
-      return r.policy;
     });
   }
 
-  /** Uncached read that also reports the ETag and distinguishes missing from invalid. */
+  /** Uncached read that also reports the ETag. Files with top-level keys other than admins/users are 'invalid' so edits never silently drop them. */
   readForWrite = async (): Promise<PolicyRead> => {
     const res = await this.readTextWithEtag(this.key);
     if (res === null) return { state: 'missing' };
     try {
+      const doc: unknown = parse(res.text);
+      const unknown = doc && typeof doc === 'object' && !Array.isArray(doc)
+        ? Object.keys(doc).filter((k) => k !== 'admins' && k !== 'users')
+        : [];
+      if (unknown.length > 0) throw new Error(`unknown top-level keys: ${unknown.join(', ')}`);
       return { state: 'ok', policy: parsePolicy(res.text), etag: res.etag };
     } catch (err) {
-      console.error(`access policy ${this.key} parse error:`, err);
+      console.error(`access policy ${this.key} not safe to edit:`, err);
       return { state: 'invalid', etag: res.etag };
     }
   };

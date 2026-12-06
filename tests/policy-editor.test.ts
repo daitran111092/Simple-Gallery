@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { PolicyEditor } from '../src/policy-editor.js';
-import { grantViewer, parsePolicy, type PolicyRead } from '../src/access.js';
+import { grantViewer, parsePolicy, PolicyStore, type PolicyRead } from '../src/access.js';
 
 const policy = parsePolicy('admins: [o@x.com]\nusers:\n  a@x.com: [al]\n');
 
@@ -44,5 +44,14 @@ describe('PolicyEditor', () => {
     expect(await ed.update((p) => grantViewer(p, 'a@x.com', 'al'))).toBe('unchanged');
     expect(put).not.toHaveBeenCalled();
     expect(store.invalidate).not.toHaveBeenCalled();
+  });
+  it('unknown top-level key via real store: invalid, no write', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const text = 'user:\n  a@x.com: [al]\nadmins: [o@x.com]';
+    const store = new PolicyStore(async () => ({ text, etag: 'e' }), 'k');
+    const put = vi.fn(async () => 'ok' as const);
+    const ed = new PolicyEditor(store, put, 'k', []);
+    expect(await ed.update((p) => grantViewer(p, 'b@x.com', 'al'))).toBe('invalid');
+    expect(put).not.toHaveBeenCalled();
   });
 });

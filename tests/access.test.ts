@@ -123,6 +123,13 @@ describe('PolicyStore', () => {
     await s.readForWrite();
     expect(read).toHaveBeenCalledTimes(2);
   });
+  it('readForWrite: unknown top-level key is invalid; get() still parses', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const text = 'user:\n  a@x.com: [al]\nadmins: [o@x.com]';
+    const s = new PolicyStore(async () => ({ text, etag: 'e9' }), 'k');
+    expect(await s.readForWrite()).toEqual({ state: 'invalid', etag: 'e9' });
+    expect((await s.get())?.admins.has('o@x.com')).toBe(true);
+  });
   it('invalidate makes get() re-read', async () => {
     const read = vi.fn(async () => ({ text: YAML, etag: 'e' }));
     const s = new PolicyStore(read, 'k');

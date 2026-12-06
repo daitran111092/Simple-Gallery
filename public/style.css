@@ -177,6 +177,13 @@ progress.upload-bar::-moz-progress-bar { background: linear-gradient(90deg, var(
 main button.danger { color: #ffd0d8; background: transparent; border: 1px solid var(--bad); box-shadow: none; }
 main button.danger:hover:not(:disabled) { background: var(--bad); color: #fff; border-color: var(--bad); }
 
+/* Keyboard focus must stay visible on the restyled secondary/destructive buttons. */
+.viewer-list .remove-viewer:focus-visible, #photos .delete-photo:focus-visible, main button.danger:focus-visible {
+  outline: 2px solid var(--star); outline-offset: 2px; box-shadow: var(--glow); }
+/* With the write-blocked banner shown, uploads do nothing: make the dropzone look it. */
+.banner ~ #upload .dropzone { opacity: .45; cursor: not-allowed; }
+.banner ~ #upload .dropzone:hover, .banner ~ #upload .dropzone:focus-visible { border-color: rgba(183,166,255,.45); color: var(--muted); background: rgba(10,8,32,.35); box-shadow: none; }
+
 /* ─── Small screens ─── */
 @media (max-width: 720px) {
   .badge-astro, .as-ufo, .as-moon { display: none; }

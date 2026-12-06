@@ -1,12 +1,10 @@
-import sharp from 'sharp';
 import pLimit from 'p-limit';
 import type { Config } from './config.js';
 import type { Storage } from './storage.js';
 import { originalKey, thumbKey } from './keys.js';
+import { makeThumb } from './renditions.js';
 
-export function makeThumb(buf: Buffer): Promise<Buffer> {
-  return sharp(buf).rotate().resize({ width: 480, withoutEnlargement: true }).webp({ quality: 75 }).toBuffer();
-}
+export { makeThumb };
 
 export interface ThumbStatus {
   /** The thumbnail, or null when the original is missing or cannot be decoded. */

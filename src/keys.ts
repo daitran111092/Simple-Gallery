@@ -22,4 +22,8 @@ export const originalKey = (cfg: Config, album: string, file: string): string =>
   `${cfg.rootPrefix}${album}/${file}`;
 export const thumbKey = (cfg: Config, album: string, file: string): string =>
   `${cfg.rootPrefix}_thumbs/${album}/${file}.webp`;
+export const viewKey = (cfg: Config, album: string, file: string): string =>
+  `${cfg.rootPrefix}_views/${album}/${file}`;
+export const viewsPrefix = (cfg: Config, album: string): string => `${cfg.rootPrefix}_views/${album}/`;
+export const thumbsPrefix = (cfg: Config, album: string): string => `${cfg.rootPrefix}_thumbs/${album}/`;
 export const accessKey = (cfg: Config): string => `${cfg.rootPrefix}${cfg.accessFileKey}`;

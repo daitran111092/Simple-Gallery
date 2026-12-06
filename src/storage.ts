@@ -5,7 +5,10 @@ import {
   GetObjectCommand,
   PutObjectCommand,
   DeleteObjectsCommand,
+  HeadObjectCommand,
+  CopyObjectCommand,
 } from '@aws-sdk/client-s3';
+import { Upload } from '@aws-sdk/lib-storage';
 import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import type { Config } from './config.js';
@@ -16,6 +19,13 @@ function isNotFound(err: unknown): boolean {
   const e = err as { name?: string; $metadata?: { httpStatusCode?: number } };
   return e?.name === 'NoSuchKey' || e?.$metadata?.httpStatusCode === 404;
 }
+
+function contentDisposition(name: string): string {
+  const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, '_');
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+}
+
+export type ObjectInfo = { key: string; size: number; storageClass: string };
 
 export class Storage {
   readonly listAlbums: (() => Promise<string[]>) & { invalidate(): void };
@@ -105,8 +115,74 @@ export class Storage {
     );
   };
 
-  presignGet = (key: string, expiresIn = 600): Promise<string> =>
-    getSignedUrl(this.s3, new GetObjectCommand({ Bucket: this.cfg.bucket, Key: key }), { expiresIn });
+  presignGet = (key: string, expiresIn = 600, downloadName?: string): Promise<string> =>
+    getSignedUrl(
+      this.s3,
+      new GetObjectCommand({
+        Bucket: this.cfg.bucket,
+        Key: key,
+        ResponseContentDisposition: downloadName ? contentDisposition(downloadName) : undefined,
+      }),
+      { expiresIn },
+    );
+
+  listObjects = async (prefix: string): Promise<ObjectInfo[]> => {
+    const out: ObjectInfo[] = [];
+    let token: string | undefined;
+    do {
+      const res: ListObjectsV2CommandOutput = await this.s3.send(
+        new ListObjectsV2Command({ Bucket: this.cfg.bucket, Prefix: prefix, ContinuationToken: token }),
+      );
+      for (const o of res.Contents ?? []) {
+        if (o.Key) out.push({ key: o.Key, size: o.Size ?? 0, storageClass: o.StorageClass ?? 'STANDARD' });
+      }
+      token = res.IsTruncated ? res.NextContinuationToken : undefined;
+    } while (token);
+    return out;
+  };
+
+  exists = async (key: string): Promise<boolean> => {
+    try {
+      await this.s3.send(new HeadObjectCommand({ Bucket: this.cfg.bucket, Key: key }));
+      return true;
+    } catch (err) {
+      if (isNotFound(err)) return false;
+      throw err;
+    }
+  };
+
+  archiveInPlace = async (key: string): Promise<void> => {
+    const source = `${this.cfg.bucket}/${key}`.split('/').map(encodeURIComponent).join('/');
+    await this.s3.send(
+      new CopyObjectCommand({
+        Bucket: this.cfg.bucket,
+        Key: key,
+        CopySource: source,
+        StorageClass: 'GLACIER_IR',
+        MetadataDirective: 'COPY',
+      }),
+    );
+  };
+
+  uploadFile = async (
+    key: string,
+    body: Buffer,
+    contentType: string,
+    storageClass?: 'GLACIER_IR',
+  ): Promise<void> => {
+    await new Upload({
+      client: this.s3,
+      queueSize: 4,
+      partSize: 8 * 1024 * 1024,
+      params: {
+        Bucket: this.cfg.bucket,
+        Key: key,
+        Body: body,
+        ContentType: contentType,
+        StorageClass: storageClass,
+      },
+    }).done();
+  };
 
   readTextWithEtag = async (key: string): Promise<{ text: string; etag: string } | null> => {
     try {

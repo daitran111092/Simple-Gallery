@@ -6,6 +6,8 @@ import {
   GetObjectCommand,
   PutObjectCommand,
   DeleteObjectsCommand,
+  HeadObjectCommand,
+  CopyObjectCommand,
   NoSuchKey,
 } from '@aws-sdk/client-s3';
 import { Storage } from '../src/storage.js';
@@ -29,6 +31,8 @@ const s3 = new S3Client({
 const mock = mockClient(s3);
 
 beforeEach(() => mock.reset());
+
+const st = () => new Storage(s3, cfg);
 
 describe('Storage', () => {
   it('listAlbums paginates, filters and sorts', async () => {
@@ -226,5 +230,59 @@ describe('Storage admin methods', () => {
     expect(r.fields['Content-Type']).toBe('image/jpeg');
     const policy = JSON.parse(Buffer.from(r.fields.Policy!, 'base64').toString('utf8'));
     expect(policy.conditions).toContainEqual(['content-length-range', 1, 31457280]);
+  });
+  it('listObjects paginates and maps storage classes', async () => {
+    mock
+      .on(ListObjectsV2Command)
+      .resolvesOnce({
+        Contents: [{ Key: 'al/a.jpg', Size: 5 }],
+        IsTruncated: true,
+        NextContinuationToken: 't1',
+      })
+      .resolvesOnce({ Contents: [{ Key: 'al/b.jpg', Size: 7, StorageClass: 'GLACIER_IR' }] });
+    expect(await st().listObjects('al/')).toEqual([
+      { key: 'al/a.jpg', size: 5, storageClass: 'STANDARD' },
+      { key: 'al/b.jpg', size: 7, storageClass: 'GLACIER_IR' },
+    ]);
+    expect(mock.commandCalls(ListObjectsV2Command)[0]!.args[0].input.Delimiter).toBeUndefined();
+  });
+
+  it('exists is true on success, false on 404, rethrows other errors', async () => {
+    mock
+      .on(HeadObjectCommand)
+      .resolvesOnce({})
+      .rejectsOnce({ $metadata: { httpStatusCode: 404 }, name: 'NotFound' })
+      .rejectsOnce({ $metadata: { httpStatusCode: 500 }, name: 'InternalError' });
+    expect(await st().exists('k')).toBe(true);
+    expect(await st().exists('k')).toBe(false);
+    await expect(st().exists('k')).rejects.toMatchObject({ name: 'InternalError' });
+  });
+
+  it('archiveInPlace copies the object onto itself as GLACIER_IR', async () => {
+    mock.on(CopyObjectCommand).resolves({});
+    await st().archiveInPlace('al/ảnh 1.jpg');
+    expect(mock.commandCalls(CopyObjectCommand)[0]!.args[0].input).toMatchObject({
+      Bucket: 'my-bucket',
+      Key: 'al/ảnh 1.jpg',
+      CopySource: 'my-bucket/al/%E1%BA%A3nh%201.jpg',
+      StorageClass: 'GLACIER_IR',
+      MetadataDirective: 'COPY',
+    });
+  });
+
+  it('uploadFile puts a small body with the storage class and content type', async () => {
+    mock.on(PutObjectCommand).resolves({});
+    await st().uploadFile('al/a.jpg', Buffer.alloc(10), 'image/jpeg', 'GLACIER_IR');
+    expect(mock.commandCalls(PutObjectCommand)[0]!.args[0].input).toMatchObject({
+      Key: 'al/a.jpg',
+      ContentType: 'image/jpeg',
+      StorageClass: 'GLACIER_IR',
+    });
+  });
+
+  it('presignGet sets an attachment Content-Disposition when downloadName is given', async () => {
+    const url = await st().presignGet('al/ảnh 50%.jpg', 600, 'ảnh 50%.jpg');
+    const cd = new URL(url).searchParams.get('response-content-disposition');
+    expect(cd).toBe(`attachment; filename="_nh 50%.jpg"; filename*=UTF-8''%E1%BA%A3nh%2050%25.jpg`);
   });
 });

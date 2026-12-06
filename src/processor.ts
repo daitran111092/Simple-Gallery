@@ -34,10 +34,25 @@ export class Processor {
     if (this.knownViews.has(key)) return Promise.resolve(true);
     let p = this.viewsInflight.get(key);
     if (!p) {
-      p = this.resolveView(album, file, key).finally(() => this.viewsInflight.delete(key));
-      this.viewsInflight.set(key, p);
+      const created: Promise<boolean> = this.resolveView(album, file, key).finally(() => this.dropView(key, created));
+      this.viewsInflight.set(key, (p = created));
     }
     return p;
+  }
+
+  /** Removes a view in-flight entry only if it is still the given promise (processPhoto may have replaced it). */
+  private dropView(key: string, p: Promise<boolean>): void {
+    if (this.viewsInflight.get(key) === p) this.viewsInflight.delete(key);
+  }
+
+  /** Forget cached view existence for one file, or every file of the album when `file` is omitted (call after deletes). */
+  forget(album: string, file?: string): void {
+    if (file !== undefined) {
+      this.knownViews.delete(viewKey(this.cfg, album, file));
+      return;
+    }
+    const prefix = viewsPrefix(this.cfg, album);
+    for (const key of this.knownViews) if (key.startsWith(prefix)) this.knownViews.delete(key);
   }
 
   private async resolveView(album: string, file: string, key: string): Promise<boolean> {
@@ -67,10 +82,32 @@ export class Processor {
   /** Thumb (if missing) + view (JPG, if missing) from one download of the original, then archiveInPlace if JPG and STANDARD. */
   processPhoto(album: string, file: string): Promise<void> {
     const id = `${album}/${file}`;
-    let p = this.photosInflight.get(id);
-    if (!p) {
-      p = this.limit(() => this.process(album, file)).finally(() => this.photosInflight.delete(id));
-      this.photosInflight.set(id, p);
+    const existing = this.photosInflight.get(id);
+    if (existing) return existing;
+
+    const vKey = isJpeg(file) ? viewKey(this.cfg, album, file) : undefined;
+    // Wait (outside the limiter, so no nested-limit deadlock) for a view generation already in flight;
+    // process() then finds the view in knownViews and does not generate it again.
+    const prior = vKey ? this.viewsInflight.get(vKey) : undefined;
+    const p = (async () => {
+      if (prior) await prior.catch(() => {});
+      await this.limit(() => this.process(album, file));
+    })().finally(() => this.photosInflight.delete(id));
+    this.photosInflight.set(id, p);
+
+    if (vKey) {
+      // Later ensureView calls join this run instead of generating the view themselves.
+      const view: Promise<boolean> = p
+        .then(
+          () => this.knownViews.has(vKey),
+          (err) => {
+            if (this.knownViews.has(vKey)) return true;
+            throw err;
+          },
+        )
+        .finally(() => this.dropView(vKey, view));
+      view.catch(() => {}); // failures are reported through p; avoid an unhandled rejection when nobody joins
+      this.viewsInflight.set(vKey, view);
     }
     return p;
   }

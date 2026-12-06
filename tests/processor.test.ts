@@ -200,6 +200,92 @@ describe('Processor.processPhoto', () => {
   });
 });
 
+describe('Processor view dedupe across ensureView and processPhoto', () => {
+  const viewPuts = (st: ReturnType<typeof fakeStorage>) =>
+    st.put.mock.calls.filter(([k]) => k === '_views/al/a.jpg').length;
+  const originalGets = (st: ReturnType<typeof fakeStorage>) =>
+    st.getBuffer.mock.calls.filter(([k]) => k === 'al/a.jpg').length;
+
+  it('processPhoto then ensureView: one download, one view put', async () => {
+    const st = fakeStorage({ 'al/a.jpg': await jpeg(), '_thumbs/al/a.jpg.webp': Buffer.from('t') });
+    const p = new Processor(st, cfg);
+    const [, ok] = await Promise.all([p.processPhoto('al', 'a.jpg'), p.ensureView('al', 'a.jpg')]);
+    expect(ok).toBe(true);
+    expect(viewPuts(st)).toBe(1);
+    expect(originalGets(st)).toBe(1);
+    expect(st.archiveInPlace).toHaveBeenCalledTimes(1);
+  });
+
+  it('ensureView then processPhoto: one download, one view put', async () => {
+    const st = fakeStorage({ 'al/a.jpg': await jpeg(), '_thumbs/al/a.jpg.webp': Buffer.from('t') });
+    const p = new Processor(st, cfg);
+    const [ok] = await Promise.all([p.ensureView('al', 'a.jpg'), p.processPhoto('al', 'a.jpg')]);
+    expect(ok).toBe(true);
+    expect(viewPuts(st)).toBe(1);
+    expect(originalGets(st)).toBe(1);
+    expect(st.archiveInPlace).toHaveBeenCalledTimes(1);
+  });
+
+  it('one view put in both orders when the thumb is missing too', async () => {
+    for (const order of ['photo-first', 'view-first']) {
+      const st = fakeStorage({ 'al/a.jpg': await jpeg() });
+      const p = new Processor(st, cfg);
+      const calls =
+        order === 'photo-first'
+          ? [p.processPhoto('al', 'a.jpg'), p.ensureView('al', 'a.jpg')]
+          : [p.ensureView('al', 'a.jpg'), p.processPhoto('al', 'a.jpg')];
+      await Promise.all(calls);
+      expect(viewPuts(st)).toBe(1);
+      expect(st.put).toHaveBeenCalledWith('_thumbs/al/a.jpg.webp', expect.any(Buffer), 'image/webp');
+    }
+  });
+
+  it('ensureView joining a failed processPhoto still reports an existing view', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const st = fakeStorage({ 'al/a.jpg': await jpeg() });
+    st.archiveInPlace.mockRejectedValueOnce(new Error('denied'));
+    const p = new Processor(st, cfg);
+    const photo = p.processPhoto('al', 'a.jpg');
+    const view = p.ensureView('al', 'a.jpg');
+    await expect(photo).rejects.toThrow('denied');
+    expect(await view).toBe(true);
+    expect(viewPuts(st)).toBe(1);
+  });
+});
+
+describe('Processor.forget', () => {
+  it('drops cached view existence for one file', async () => {
+    const st = fakeStorage({ 'al/a.jpg': await jpeg(), '_views/al/a.jpg': Buffer.from('v') });
+    const p = new Processor(st, cfg);
+    expect(await p.ensureView('al', 'a.jpg')).toBe(true);
+    st.m.delete('_views/al/a.jpg');
+    expect(await p.ensureView('al', 'a.jpg')).toBe(true); // cached, no HEAD
+    expect(st.exists).toHaveBeenCalledTimes(1);
+    p.forget('al', 'a.jpg');
+    expect(await p.ensureView('al', 'a.jpg')).toBe(true);
+    expect(st.exists).toHaveBeenCalledTimes(2);
+    expect(st.put).toHaveBeenCalledWith('_views/al/a.jpg', expect.any(Buffer), 'image/jpeg');
+  });
+
+  it('drops every cached view of an album, leaving other albums alone', async () => {
+    const st = fakeStorage({
+      'al/a.jpg': await jpeg(),
+      'al/b.jpg': await jpeg(),
+      'al2/a.jpg': await jpeg(),
+      '_views/al/a.jpg': Buffer.from('v'),
+      '_views/al/b.jpg': Buffer.from('v'),
+      '_views/al2/a.jpg': Buffer.from('v'),
+    });
+    const p = new Processor(st, cfg);
+    for (const [a, f] of [['al', 'a.jpg'], ['al', 'b.jpg'], ['al2', 'a.jpg']]) await p.ensureView(a, f);
+    expect(st.exists).toHaveBeenCalledTimes(3);
+    p.forget('al');
+    for (const [a, f] of [['al', 'a.jpg'], ['al', 'b.jpg'], ['al2', 'a.jpg']]) await p.ensureView(a, f);
+    expect(st.exists).toHaveBeenCalledTimes(5);
+    expect(st.exists.mock.calls.slice(3).map(([k]) => k).sort()).toEqual(['_views/al/a.jpg', '_views/al/b.jpg']);
+  });
+});
+
 describe('Processor.pending', () => {
   it('lists JPGs that are STANDARD or lack a view', async () => {
     const st = fakeStorage({

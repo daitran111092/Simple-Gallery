@@ -50,6 +50,21 @@ function makeDeps(overrides: { thumb?: Buffer | null } = {}) {
       if (token === 't-stranger') return 'stranger@x.com';
       throw new Error('bad token');
     },
+    admin: {
+      storage: {
+        listAlbums: async () => Object.keys(images),
+        listImages,
+        listImagesFresh: listImages,
+        invalidateAlbums: () => {},
+        invalidateImages: () => {},
+        createAlbumMarker: async () => {},
+        deleteKeys: async () => {},
+        deletePrefix: async () => 0,
+        presignUpload: async () => ({ url: '', fields: {} }),
+      },
+      policies: { get: async () => policy, readForWrite: async () => ({ state: 'ok', policy, etag: 'e' }) },
+      editor: { update: async () => 'ok' },
+    },
   };
   return { deps, listImages, getOrCreate, presignGet };
 }

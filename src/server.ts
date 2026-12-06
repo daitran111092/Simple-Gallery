@@ -12,8 +12,7 @@ import { createApp } from './app.js';
 const cfg = loadConfig(process.env);
 const storage = new Storage(new S3Client({ region: cfg.awsRegion }), cfg);
 const policies = new PolicyStore((k) => storage.readTextWithEtag(k), accessKey(cfg));
-// Wired into the admin routes in a later task.
-export const policyEditor = new PolicyEditor(
+const policyEditor = new PolicyEditor(
   policies,
   (...a) => storage.putConditional(...a),
   accessKey(cfg),
@@ -22,7 +21,14 @@ export const policyEditor = new PolicyEditor(
 const thumbnailer = new Thumbnailer(storage, cfg);
 const verify = createVerifier({ teamDomain: cfg.cfTeamDomain, aud: cfg.cfAccessAud });
 
-const app = createApp({ cfg, storage, policies, thumbnailer, verify });
+const app = createApp({
+  cfg,
+  storage,
+  policies,
+  thumbnailer,
+  verify,
+  admin: { storage, policies, editor: policyEditor },
+});
 
 serve({ fetch: app.fetch, port: cfg.port }, (info) => {
   console.log(`gallery listening on :${info.port}${cfg.devUserEmail ? ` (DEV_USER_EMAIL=${cfg.devUserEmail})` : ''}`);

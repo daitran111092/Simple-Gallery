@@ -3,10 +3,11 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import type { Config } from './config.js';
 import type { Storage } from './storage.js';
 import type { Policy } from './access.js';
-import { allowedAlbums, canView } from './access.js';
+import { allowedAlbums, canView, isAdmin } from './access.js';
 import { authMiddleware, type VerifyFn } from './auth.js';
 import { isAlbumName, isSafeName, originalKey } from './keys.js';
 import { albumListPage, albumPage, notFoundPage } from './views.js';
+import { adminRoutes, type AdminDeps } from './admin/routes.js';
 
 export interface Deps {
   cfg: Config;
@@ -14,6 +15,7 @@ export interface Deps {
   policies: { get(): Promise<Policy | null> };
   thumbnailer: { getOrCreate(album: string, file: string): Promise<Buffer | null> };
   verify: VerifyFn;
+  admin: Omit<AdminDeps, 'cfg'>;
 }
 
 type Env = { Variables: { email: string } };
@@ -75,15 +77,17 @@ export function createApp(deps: Deps): Hono<Env> {
 
   app.get('/', async (c) => {
     const email = c.var.email;
-    const albums = allowedAlbums(await policies.get(), email, await storage.listAlbums(), cfg.adminEmails);
-    return c.html(albumListPage(email, albums));
+    const policy = await policies.get();
+    const albums = allowedAlbums(policy, email, await storage.listAlbums(), cfg.adminEmails);
+    return c.html(albumListPage(email, albums, isAdmin(policy, email, cfg.adminEmails)));
   });
 
   app.get('/a/:album', async (c) => {
     const album = c.req.param('album');
     const files = await guard(c.var.email, album);
     if (!files) return notFound(c);
-    return c.html(albumPage(c.var.email, album, files));
+    const admin = isAdmin(await policies.get(), c.var.email, cfg.adminEmails);
+    return c.html(albumPage(c.var.email, album, files, admin));
   });
 
   app.get('/cover/:album', async (c) => {
@@ -104,6 +108,8 @@ export function createApp(deps: Deps): Hono<Env> {
     if (!(await guard(c.var.email, album, file))) return notFound(c);
     return c.redirect(await storage.presignGet(originalKey(cfg, album, file)), 302);
   });
+
+  app.route('/admin', adminRoutes({ cfg, ...deps.admin }));
 
   app.notFound(notFound);
 

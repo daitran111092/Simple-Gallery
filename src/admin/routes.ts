@@ -12,7 +12,7 @@ import {
   type PolicyRead,
 } from '../access.js';
 import type { EditResult } from '../policy-editor.js';
-import { accessKey, albumPrefix, isAlbumName, isImageFile, isSafeName, originalKey, thumbKey, thumbsPrefix, viewKey, viewsPrefix } from '../keys.js';
+import { accessKey, albumPrefix, isAlbumName, isImageFile, isValidNewAlbumName, isSafeName, originalKey, thumbKey, thumbsPrefix, viewKey, viewsPrefix } from '../keys.js';
 import { notFoundPage } from '../views.js';
 import { adminAlbumPage, adminListPage } from './views.js';
 
@@ -39,7 +39,6 @@ type Env = { Variables: { email: string } };
 
 const INVALID_POLICY = 'access.yaml đang lỗi — sửa file trên S3 trước';
 const NO_ORIGIN = 'Chưa cấu hình PUBLIC_ORIGIN — không thể chỉnh sửa';
-const MAX_ALBUM_NAME = 100;
 const CONFLICT = 'Dữ liệu vừa thay đổi, tải lại trang';
 const MAX_UPLOAD_BYTES = 31457280;
 const MAX_UPLOAD_FILES = 50;
@@ -138,7 +137,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     if (blocked) return blocked;
     const body: unknown = await c.req.json().catch(() => null);
     const name = (body as { name?: unknown } | null)?.name;
-    if (typeof name !== 'string' || name.length > MAX_ALBUM_NAME || name.includes('${') || name !== name.trim() || !isAlbumName(name)) {
+    if (typeof name !== 'string' || !isValidNewAlbumName(name)) {
       return c.json({ error: 'Tên album không hợp lệ' }, 400);
     }
     if (await adminAlbum(name)) return c.json({ error: 'Album đã tồn tại' }, 409);
@@ -252,7 +251,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
 
     const taken = new Set(await storage.listImagesFresh(album));
     const results: UploadResult[] = [];
-    const staleThumbs: string[] = [];
+    const stale: string[] = [];
     for (const { name, size, type } of items) {
       const fail = (error: string) => results.push({ name, ok: false, error });
       // S3 presigned POST treats ${...} anywhere in the key as a substitution variable.
@@ -263,13 +262,14 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
       else if (taken.has(name)) fail('Đã tồn tại');
       else {
         taken.add(name);
-        staleThumbs.push(thumbKey(cfg, album, name));
+        stale.push(thumbKey(cfg, album, name), viewKey(cfg, album, name));
+        processor.forget(album, name);
         const { url, fields } = await storage.presignUpload(originalKey(cfg, album, name), type);
         results.push({ name, ok: true, url, fields });
       }
     }
-    // A same-named original deleted outside the app may have left a thumbnail behind.
-    if (staleThumbs.length > 0) await storage.deleteKeys(staleThumbs);
+    // A same-named original deleted outside the app may have left a thumbnail and a view behind.
+    if (stale.length > 0) await storage.deleteKeys(stale);
     return c.json({ results });
   });
 

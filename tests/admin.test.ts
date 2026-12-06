@@ -627,12 +627,14 @@ describe('POST uploads', () => {
     expect(spies.listImagesFresh).toHaveBeenCalledWith('al');
   });
 
-  it('deletes leftover thumbnails only for presigned files', async () => {
+  it('deletes leftover thumbnails and views only for presigned files, and forgets the cached view', async () => {
     const { deps, spies } = makeDeps();
     const app = createApp(deps);
     await app.request(...up('al', [f('new.jpg'), f('a.jpg'), f('bad.txt')]));
     expect(spies.deleteKeys).toHaveBeenCalledTimes(1);
-    expect(spies.deleteKeys).toHaveBeenCalledWith(['_thumbs/al/new.jpg.webp']);
+    expect(spies.deleteKeys).toHaveBeenCalledWith(['_thumbs/al/new.jpg.webp', '_views/al/new.jpg']);
+    expect(spies.forget).toHaveBeenCalledTimes(1);
+    expect(spies.forget).toHaveBeenCalledWith('al', 'new.jpg');
   });
 
   it('no presigned files → no thumbnail cleanup', async () => {

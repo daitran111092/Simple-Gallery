@@ -112,6 +112,8 @@ Hạn chế đã biết:
 
 - Thumbnail/ảnh bìa của ảnh đã xóa có thể vẫn hiện trong trình duyệt đã cache tới 7 ngày (kể cả sau khi thu hồi quyền người xem).
 - Nếu đang tải ảnh lên đúng lúc album bị xóa, album có thể bị tạo lại (không có người xem nào).
+- Bản xem bị xóa bên ngoài app (ví dụ trên S3 console) vẫn được app trỏ tới cho đến khi server khởi động lại.
+- Album đã import mà thiếu bản xem: chạy lại lệnh import trên máy rẻ hơn bấm "Xử lý ngay", vì "Xử lý ngay" phải đọc ảnh gốc từ Glacier trên server.
 
 ## Đưa nhiều ảnh lên (import từ máy)
 

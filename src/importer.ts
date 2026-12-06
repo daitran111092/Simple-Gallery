@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import pLimit from 'p-limit';
 import type { Config } from './config.js';
 import type { Storage } from './storage.js';
-import { albumPrefix, isAlbumName, isSafeName, originalKey, thumbKey, thumbsPrefix, viewKey, viewsPrefix } from './keys.js';
+import { albumPrefix, isSafeName, isValidNewAlbumName, originalKey, thumbKey, thumbsPrefix, viewKey, viewsPrefix } from './keys.js';
 import { isJpeg, makeThumb, makeView } from './renditions.js';
 
 export interface ImportSummary {
@@ -20,9 +20,14 @@ export type ImportStorage = Pick<
   'listAlbums' | 'listObjects' | 'uploadFile' | 'archiveInPlace' | 'put' | 'createAlbumMarker'
 >;
 
-async function listFiles(dir: string): Promise<string[]> {
+async function listFiles(dir: string, log: (line: string) => void): Promise<string[]> {
   const entries = await readdir(dir, { withFileTypes: true });
-  return entries.filter((e) => e.isFile()).map((e) => e.name);
+  const out: string[] = [];
+  for (const e of entries) {
+    if (e.isFile()) out.push(e.name);
+    else if (isJpeg(e.name)) log(`${e.name}: skipped (not a regular file)`);
+  }
+  return out;
 }
 
 async function fileSizeOf(p: string): Promise<number> {
@@ -49,11 +54,11 @@ export async function importFolder(opts: {
 }): Promise<ImportSummary> {
   const { dir, album, storage, cfg } = opts;
   const readFile = opts.readFile ?? ((p: string) => fsReadFile(p));
-  const listDir = opts.listDir ?? listFiles;
   const fileSize = opts.fileSize ?? fileSizeOf;
   const log = opts.log ?? ((line: string) => console.log(line));
+  const listDir = opts.listDir ?? ((d: string) => listFiles(d, log));
 
-  if (!isAlbumName(album) || album.includes('${')) throw new Error(`Invalid album name: ${JSON.stringify(album)}`);
+  if (!isValidNewAlbumName(album)) throw new Error(`Invalid album name: ${JSON.stringify(album)}`);
 
   const summary: ImportSummary = { uploaded: 0, archived: 0, viewsOrThumbs: 0, skipped: 0, conflicts: [], failed: [] };
 
@@ -91,8 +96,16 @@ export async function importFolder(opts: {
     let acted = false;
 
     const oKey = originalKey(cfg, album, name);
+    const vKey = viewKey(cfg, album, name);
+    const tKey = thumbKey(cfg, album, name);
     const existing = originalByKey.get(oKey);
+    let view: Buffer | undefined;
+    let thumb: Buffer | undefined;
     if (!existing) {
+      // Render before uploading: a file that does not decode (truncated, corrupt) throws here and is
+      // reported as failed without leaving an original in GLACIER_IR that has no view or thumbnail.
+      if (!viewKeys.has(vKey)) view = await makeView(await local());
+      if (!thumbKeys.has(tKey)) thumb = await makeThumb(await local());
       // If-None-Match: an original that appeared after the up-front listing (e.g. a web upload) is never overwritten.
       if ((await storage.uploadFile(oKey, await local(), 'image/jpeg', 'GLACIER_IR', { ifNoneMatch: '*' })) === 'conflict') {
         summary.conflicts.push(name);
@@ -117,16 +130,14 @@ export async function importFolder(opts: {
       }
     }
 
-    const vKey = viewKey(cfg, album, name);
     if (!viewKeys.has(vKey)) {
-      await storage.put(vKey, await makeView(await local()), 'image/jpeg');
+      await storage.put(vKey, view ?? (await makeView(await local())), 'image/jpeg');
       summary.viewsOrThumbs++;
       acted = true;
       log(`${name}: created view`);
     }
-    const tKey = thumbKey(cfg, album, name);
     if (!thumbKeys.has(tKey)) {
-      await storage.put(tKey, await makeThumb(await local()), 'image/webp');
+      await storage.put(tKey, thumb ?? (await makeThumb(await local())), 'image/webp');
       summary.viewsOrThumbs++;
       acted = true;
       log(`${name}: created thumbnail`);

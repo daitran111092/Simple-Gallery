@@ -1,4 +1,5 @@
 import { serve } from '@hono/node-server';
+import pLimit from 'p-limit';
 import { S3Client } from '@aws-sdk/client-s3';
 import { loadConfig } from './config.js';
 import { Storage } from './storage.js';
@@ -19,8 +20,10 @@ const policyEditor = new PolicyEditor(
   accessKey(cfg),
   cfg.adminEmails,
 );
-const thumbnailer = new Thumbnailer(storage, cfg);
-const processor = new Processor(storage, cfg);
+// One limiter for all image work: at most 2 originals decoded at once (24 MP ≈ 250 MB each).
+const imageLimit = pLimit(2);
+const thumbnailer = new Thumbnailer(storage, cfg, imageLimit);
+const processor = new Processor(storage, cfg, imageLimit);
 const verify = createVerifier({ teamDomain: cfg.cfTeamDomain, aud: cfg.cfAccessAud });
 
 const app = createApp({

@@ -25,9 +25,10 @@ export class Thumbnailer {
   constructor(
     private readonly storage: Pick<Storage, 'getBuffer' | 'put'>,
     private readonly cfg: Config,
-    concurrency = 4,
+    /** Max concurrent generations, or a limiter shared with other image work (keeps total decodes bounded). */
+    concurrency: number | ReturnType<typeof pLimit> = 4,
   ) {
-    this.limit = pLimit(concurrency);
+    this.limit = typeof concurrency === 'number' ? pLimit(concurrency) : concurrency;
   }
 
   async getOrCreate(album: string, file: string): Promise<Buffer | null> {

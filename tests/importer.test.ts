@@ -203,12 +203,46 @@ describe('importFolder', () => {
     expect(st.uploadFile).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['_x', 'a${b}', '.hidden', ''])('rejects album %j before any storage call', async (album) => {
+  it.each(['_x', 'a${b}', '.hidden', '', ' Trip', 'Trip ', 'x'.repeat(101)])('rejects album %j before any storage call', async (album) => {
     const st = fakeStorage();
     const fs = fakeFs({ 'a.jpg': await jpeg() });
     await expect(run(st, fs, album)).rejects.toThrow();
     for (const f of [st.listAlbums, st.listObjects, st.uploadFile, st.put, st.archiveInPlace, st.createAlbumMarker]) {
       expect(f).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a new file that does not decode goes to failed; nothing is uploaded or put for it', async () => {
+    const st = fakeStorage();
+    const fs = fakeFs({ 'broken.jpg': Buffer.from('definitely not a jpeg') });
+    const lines: string[] = [];
+    const sum = await importFolder({ dir: DIR, album: 'Trip', storage: st, cfg, ...fs, log: (l) => lines.push(l) });
+    expect(sum.failed).toEqual(['broken.jpg']);
+    expect(sum.uploaded).toBe(0);
+    expect(st.uploadFile).not.toHaveBeenCalled();
+    expect(st.put).not.toHaveBeenCalled();
+    expect(lines.some((l) => l.startsWith('broken.jpg: FAILED'))).toBe(true);
+  });
+
+  it('logs .jpg directory entries that are not regular files (e.g. symlinks)', async () => {
+    const { mkdtemp, writeFile, symlink, mkdir, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = await mkdtemp(join(tmpdir(), 'gallery-import-'));
+    try {
+      await writeFile(join(dir, 'a.jpg'), await jpeg());
+      await symlink(join(dir, 'a.jpg'), join(dir, 'link.jpg'));
+      await mkdir(join(dir, 'folder.jpeg'));
+      await writeFile(join(dir, 'notes.txt'), 'hi');
+      const st = fakeStorage();
+      const lines: string[] = [];
+      const sum = await importFolder({ dir, album: 'Trip', storage: st, cfg, log: (l) => lines.push(l) });
+      expect(sum.uploaded).toBe(1);
+      expect(lines).toContain('link.jpg: skipped (not a regular file)');
+      expect(lines).toContain('folder.jpeg: skipped (not a regular file)');
+      expect(lines.some((l) => l.startsWith('notes.txt'))).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

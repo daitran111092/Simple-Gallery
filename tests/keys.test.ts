@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isSafeName, isAlbumName, isImageFile, albumPrefix, originalKey, thumbKey, accessKey, viewKey, viewsPrefix, thumbsPrefix } from '../src/keys.js';
+import { isSafeName, isAlbumName, isValidNewAlbumName, isImageFile, albumPrefix, originalKey, thumbKey, accessKey, viewKey, viewsPrefix, thumbsPrefix } from '../src/keys.js';
 import type { Config } from '../src/config.js';
 
 const cfg = (rootPrefix: string): Config => ({
@@ -23,6 +23,18 @@ describe('isAlbumName', () => {
     expect(isAlbumName('.git')).toBe(false);
     expect(isAlbumName('a/b')).toBe(false);
     expect(isAlbumName('Trip')).toBe(true);
+  });
+});
+
+describe('isValidNewAlbumName', () => {
+  it('accepts normal names up to 100 chars', () => {
+    expect(isValidNewAlbumName('Đà Lạt 2025')).toBe(true);
+    expect(isValidNewAlbumName('x'.repeat(100))).toBe(true);
+  });
+  it('rejects reserved, untrimmed, too long and ${ names', () => {
+    for (const s of ['', '_thumbs', '.git', 'a/b', ' Trip', 'Trip ', 'x'.repeat(101), 'a${b}']) {
+      expect(isValidNewAlbumName(s)).toBe(false);
+    }
   });
 });
 

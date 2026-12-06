@@ -22,9 +22,10 @@ export class Processor {
   constructor(
     private readonly storage: ProcessorStorage,
     private readonly cfg: Config,
-    concurrency = 2,
+    /** Max concurrent generations, or a limiter shared with other image work (keeps total decodes bounded). */
+    concurrency: number | ReturnType<typeof pLimit> = 2,
   ) {
-    this.limit = pLimit(concurrency);
+    this.limit = typeof concurrency === 'number' ? pLimit(concurrency) : concurrency;
   }
 
   /** JPG only. true = view exists or was just created; false = not a JPG, original missing or undecodable. Deduped per key. */

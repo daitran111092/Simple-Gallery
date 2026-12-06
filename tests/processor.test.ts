@@ -331,3 +331,33 @@ describe('Processor.enqueue', () => {
     await vi.waitFor(() => expect(err).toHaveBeenCalledTimes(2));
   });
 });
+
+describe('shared limiter', () => {
+  it('a Thumbnailer and a Processor sharing one limiter never exceed 2 concurrent generations combined', async () => {
+    const { default: pLimit } = await import('p-limit');
+    const { Thumbnailer } = await import('../src/thumbs.js');
+    const img = await jpeg(60, 40);
+    const initial: Record<string, Buffer> = {};
+    for (let i = 0; i < 6; i++) initial[`al/${i}.jpg`] = img;
+    const st = fakeStorage(initial);
+    let active = 0;
+    let peak = 0;
+    const base = st.getBuffer.getMockImplementation()!;
+    st.getBuffer.mockImplementation(async (k: string) => {
+      if (k.startsWith('_')) return base(k); // existence lookups for thumbs/views, outside the limiter
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, 20));
+      active--;
+      return base(k);
+    });
+    const limit = pLimit(2);
+    const t = new Thumbnailer(st, cfg, limit);
+    const p = new Processor(st, cfg, limit);
+    await Promise.all([
+      ...[0, 1, 2].map((i) => t.getOrCreate('al', `${i}.jpg`)),
+      ...[3, 4, 5].map((i) => p.ensureView('al', `${i}.jpg`)),
+    ]);
+    expect(peak).toBe(2);
+  });
+});

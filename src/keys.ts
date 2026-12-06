@@ -11,6 +11,13 @@ export function isAlbumName(s: string): boolean {
   return isSafeName(s) && !s.startsWith('_') && !s.startsWith('.');
 }
 
+const MAX_ALBUM_NAME = 100;
+
+/** Rule for creating an album (admin UI and import CLI): album-safe, trimmed, at most 100 chars, no `${` (S3 presigned POST variable). */
+export function isValidNewAlbumName(s: string): boolean {
+  return s.length <= MAX_ALBUM_NAME && !s.includes('${') && s === s.trim() && isAlbumName(s);
+}
+
 const IMAGE_EXT = /\.(jpe?g|png|webp|gif)$/i;
 
 export function isImageFile(name: string): boolean {

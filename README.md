@@ -91,6 +91,11 @@ Danh sách `admins:` vẫn chỉ sửa trực tiếp trong file trên S3, không
 
 Lưu ý: khi sửa người xem trên web, app ghi lại toàn bộ `access.yaml` nên **comment trong file sẽ bị mất** và các mục được sắp xếp lại (`admins` theo thứ tự chữ cái, `users` theo email).
 
+Hạn chế đã biết:
+
+- Thumbnail/ảnh bìa của ảnh đã xóa có thể vẫn hiện trong trình duyệt đã cache tới 7 ngày (kể cả sau khi thu hồi quyền người xem).
+- Nếu đang tải ảnh lên đúng lúc album bị xóa, album có thể bị tạo lại (không có người xem nào).
+
 ## `access.yaml`
 
 Đặt tại `ACCESS_FILE_KEY` (mặc định `_config/access.yaml`). App cache 60 giây, nên sửa file xong chờ tối đa 1 phút.

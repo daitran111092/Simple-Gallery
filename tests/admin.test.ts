@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { createApp, type Deps } from '../src/app.js';
 import type { Config } from '../src/config.js';
 import type { Policy, PolicyRead } from '../src/access.js';
+import type { EditResult } from '../src/policy-editor.js';
 
 const ORIGIN = 'https://g.example.com';
 const WEIRD = 'Đà Lạt #1';
@@ -21,9 +22,14 @@ const baseCfg: Config = {
 const images: Record<string, string[]> = {
   al: ['a.jpg', 'b.png'],
   empty: [],
+  [WEIRD]: ['ảnh 50%.jpg', 'x.png'],
 };
 
-function makeDeps(opts: { read?: PolicyRead['state']; publicOrigin?: string | null } = {}) {
+function makeDeps(
+  opts: { read?: PolicyRead['state']; publicOrigin?: string | null; edit?: EditResult } = {},
+) {
+  const log: string[] = [];
+  const mutated: { policy: Policy | null } = { policy: null };
   const policy: Policy = {
     admins: new Set(['admin@x.com']),
     users: new Map([
@@ -47,11 +53,20 @@ function makeDeps(opts: { read?: PolicyRead['state']; publicOrigin?: string | nu
     invalidateAlbums: vi.fn(),
     invalidateImages: vi.fn(),
     createAlbumMarker: vi.fn(async (_album: string) => {}),
-    deleteKeys: vi.fn(async (_keys: string[]) => {}),
-    deletePrefix: vi.fn(async (_prefix: string) => 0),
+    deleteKeys: vi.fn(async (_keys: string[]) => {
+      log.push('deleteKeys');
+    }),
+    deletePrefix: vi.fn(async (prefix: string) => {
+      log.push(`deletePrefix:${prefix}`);
+      return 0;
+    }),
     presignUpload: vi.fn(async (_key: string, _type: string) => ({ url: 'u', fields: {} })),
     readForWrite: vi.fn(async () => read),
-    update: vi.fn(async () => 'ok' as const),
+    update: vi.fn(async (m: (p: Policy) => Policy) => {
+      log.push('update');
+      mutated.policy = m(policy);
+      return opts.edit ?? ('ok' as EditResult);
+    }),
   };
   const listAlbums = vi.fn(async () => Object.keys(images));
   const deps: Deps = {
@@ -80,10 +95,15 @@ function makeDeps(opts: { read?: PolicyRead['state']; publicOrigin?: string | nu
       editor: { update: spies.update },
     },
   };
-  return { deps, spies, listAlbums };
+  return { deps, spies, listAlbums, log, mutated };
 }
 
 const hdr = (token: string) => ({ 'Cf-Access-Jwt-Assertion': token });
+const del = (token: string, body?: unknown, extra: Record<string, string> = {}) => ({
+  method: 'DELETE',
+  headers: { ...hdr(token), Origin: ORIGIN, 'Content-Type': 'application/json', ...extra },
+  ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+});
 const post = (token: string, body: unknown, extra: Record<string, string> = {}) => ({
   method: 'POST',
   headers: { ...hdr(token), Origin: ORIGIN, 'Content-Type': 'application/json', ...extra },
@@ -218,11 +238,11 @@ describe('POST /admin/api/albums', () => {
   it('creates an album with the exact name and invalidates the album list', async () => {
     const { deps, spies } = makeDeps();
     const app = createApp(deps);
-    const res = await app.request('/admin/api/albums', post('t-admin', { name: WEIRD }));
+    const res = await app.request('/admin/api/albums', post('t-admin', { name: 'Mới #2 ảnh' }));
     expect(res.status).toBe(201);
-    expect(await res.json()).toEqual({ album: WEIRD });
+    expect(await res.json()).toEqual({ album: 'Mới #2 ảnh' });
     expect(spies.createAlbumMarker).toHaveBeenCalledTimes(1);
-    expect(spies.createAlbumMarker).toHaveBeenCalledWith(WEIRD);
+    expect(spies.createAlbumMarker).toHaveBeenCalledWith('Mới #2 ảnh');
     expect(spies.invalidateAlbums).toHaveBeenCalledTimes(1);
   });
 
@@ -269,5 +289,214 @@ describe('POST /admin/api/albums', () => {
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ error: 'access.yaml đang lỗi — sửa file trên S3 trước' });
     expectNoWrites(spies);
+  });
+});
+
+const WEIRD_ENC = encodeURIComponent(WEIRD);
+const FILE_ENC = encodeURIComponent('ảnh 50%.jpg');
+
+describe('album admin: guard', () => {
+  it.each([
+    ['GET', `/admin/a/${WEIRD_ENC}`],
+    ['POST', `/admin/api/albums/${WEIRD_ENC}/viewers`],
+    ['DELETE', `/admin/api/albums/${WEIRD_ENC}/viewers/bob%40x.com`],
+    ['DELETE', `/admin/api/albums/${WEIRD_ENC}/photos/${FILE_ENC}`],
+    ['DELETE', `/admin/api/albums/${WEIRD_ENC}`],
+  ])('non-admin %s %s → 404, nothing called', async (method, url) => {
+    const { deps, spies } = makeDeps();
+    const app = createApp(deps);
+    const res = await app.request(
+      url,
+      method === 'GET'
+        ? { headers: hdr('t-alice') }
+        : method === 'POST'
+          ? post('t-alice', { email: 'bob@x.com' })
+          : del('t-alice', { confirm: WEIRD }),
+    );
+    expect(res.status).toBe(404);
+    expect(await res.text()).toContain('Không tìm thấy trang này.');
+    expectNoWrites(spies);
+    expect(spies.listImages).not.toHaveBeenCalled();
+    expect(spies.readForWrite).not.toHaveBeenCalled();
+  });
+
+  it('non-admin POST without Origin still gets 404 (admin check before CSRF)', async () => {
+    const { deps, spies } = makeDeps();
+    const app = createApp(deps);
+    const init = post('t-alice', { name: 'x' });
+    delete (init.headers as Record<string, string>).Origin;
+    const res = await app.request('/admin/api/albums', init);
+    expect(res.status).toBe(404);
+    expectNoWrites(spies);
+  });
+
+  it('API route that throws → JSON 500', async () => {
+    const { deps, spies } = makeDeps();
+    spies.createAlbumMarker.mockRejectedValueOnce(new Error('boom'));
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const app = createApp(deps);
+    const res = await app.request('/admin/api/albums', post('t-admin', { name: 'new' }));
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: 'Lỗi máy chủ, thử lại' });
+    expect(err).toHaveBeenCalled();
+    err.mockRestore();
+  });
+
+  it.each([
+    ['POST', '/admin/api/albums/nope/viewers'],
+    ['DELETE', '/admin/api/albums/nope/viewers/bob%40x.com'],
+    ['DELETE', '/admin/api/albums/nope/photos/a.jpg'],
+    ['DELETE', '/admin/api/albums/nope'],
+  ])('unknown album %s %s → 404 JSON', async (method, url) => {
+    const { deps, spies } = makeDeps();
+    const app = createApp(deps);
+    const init = method === 'POST' ? post('t-admin', { email: 'bob@x.com' }) : del('t-admin', { confirm: 'nope' });
+    const res = await app.request(url, init);
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'Không tìm thấy album' });
+    expectNoWrites(spies);
+  });
+
+  it('unknown album page → 404 page', async () => {
+    const app = createApp(makeDeps().deps);
+    const res = await app.request('/admin/a/nope', { headers: hdr('t-admin') });
+    expect(res.status).toBe(404);
+    expect(await res.text()).toContain('Không tìm thấy trang này.');
+  });
+});
+
+describe('GET /admin/a/:album', () => {
+  it('renders viewers, photos with encoded thumb URLs, and sections', async () => {
+    const app = createApp(makeDeps().deps);
+    const res = await app.request(`/admin/a/${WEIRD_ENC}`, { headers: hdr('t-admin') });
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    for (const id of ['viewers', 'upload', 'photos', 'danger']) expect(body).toContain(`id="${id}"`);
+    expect(body).toContain(`data-album="${WEIRD}"`);
+    expect(body).toContain(`src="/thumb/${WEIRD_ENC}/${FILE_ENC}"`);
+    expect(body).toContain('data-file="ảnh 50%.jpg"');
+    expect(body).toContain('src="/static/admin.js"');
+    expect(body).not.toContain('class="banner"');
+  });
+
+  it('lists viewers of the album', async () => {
+    const app = createApp(makeDeps().deps);
+    const body = await (await app.request('/admin/a/al', { headers: hdr('t-admin') })).text();
+    expect(body).toContain('alice@x.com');
+    expect(body).toContain('bob@x.com');
+  });
+
+  it('shows the banner when access.yaml is invalid', async () => {
+    const app = createApp(makeDeps({ read: 'invalid' }).deps);
+    const body = await (await app.request('/admin/a/al', { headers: hdr('t-admin') })).text();
+    expect(body).toContain('class="banner"');
+    expect(body).toContain('access.yaml đang lỗi — sửa file trên S3 trước');
+  });
+});
+
+describe('viewers API', () => {
+  it('adds a trimmed, lower-cased viewer and returns sorted viewers', async () => {
+    const { deps, mutated } = makeDeps();
+    const app = createApp(deps);
+    const res = await app.request(
+      `/admin/api/albums/${WEIRD_ENC}/viewers`,
+      post('t-admin', { email: ' Bob@X.com ' }),
+    );
+    expect(res.status).toBe(200);
+    expect(mutated.policy!.users.get('bob@x.com')).toEqual(new Set(['al', 'empty', WEIRD]));
+    expect(await res.json()).toEqual({ viewers: [] });
+  });
+
+  it('rejects an invalid email → 400', async () => {
+    const { deps, spies } = makeDeps();
+    const app = createApp(deps);
+    const res = await app.request('/admin/api/albums/al/viewers', post('t-admin', { email: 'bob@' }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'Email không hợp lệ' });
+    expectNoWrites(spies);
+  });
+
+  it('editor conflict → 409', async () => {
+    const { deps } = makeDeps({ edit: 'conflict' });
+    const app = createApp(deps);
+    const res = await app.request('/admin/api/albums/al/viewers', post('t-admin', { email: 'c@x.com' }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'Dữ liệu vừa thay đổi, tải lại trang' });
+  });
+
+  it('invalid policy → 409, no edit', async () => {
+    const { deps, spies } = makeDeps({ read: 'invalid' });
+    const app = createApp(deps);
+    const res = await app.request('/admin/api/albums/al/viewers', post('t-admin', { email: 'c@x.com' }));
+    expect(res.status).toBe(409);
+    expectNoWrites(spies);
+  });
+
+  it('removes a viewer addressed by an encoded email', async () => {
+    const { deps, mutated } = makeDeps();
+    const app = createApp(deps);
+    const res = await app.request('/admin/api/albums/al/viewers/Bob%40x.com', del('t-admin'));
+    expect(res.status).toBe(200);
+    expect(mutated.policy!.users.get('bob@x.com')).toEqual(new Set(['empty']));
+    expect(await res.json()).toEqual({ viewers: ['alice@x.com', 'bob@x.com'] });
+  });
+});
+
+describe('DELETE photo', () => {
+  it('deletes the exact original and thumb keys, then invalidates', async () => {
+    const { deps, spies } = makeDeps();
+    const app = createApp(deps);
+    const res = await app.request(`/admin/api/albums/${WEIRD_ENC}/photos/${FILE_ENC}`, del('t-admin'));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({});
+    expect(spies.deleteKeys).toHaveBeenCalledWith([
+      `${WEIRD}/ảnh 50%.jpg`,
+      `_thumbs/${WEIRD}/ảnh 50%.jpg.webp`,
+    ]);
+    expect(spies.invalidateImages).toHaveBeenCalledWith(WEIRD);
+  });
+
+  it('file not in the album → 404, nothing deleted', async () => {
+    const { deps, spies } = makeDeps();
+    const app = createApp(deps);
+    const res = await app.request('/admin/api/albums/al/photos/nope.jpg', del('t-admin'));
+    expect(res.status).toBe(404);
+    expectNoWrites(spies);
+  });
+});
+
+describe('DELETE album', () => {
+  it('confirm mismatch → 400, nothing called', async () => {
+    const { deps, spies } = makeDeps();
+    const app = createApp(deps);
+    for (const body of [{ confirm: 'AL' }, {}, undefined]) {
+      const res = await app.request('/admin/api/albums/al', del('t-admin', body));
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'Tên xác nhận không khớp' });
+    }
+    expectNoWrites(spies);
+  });
+
+  it('removes grants, then the album prefix, then the thumbs prefix, then invalidates', async () => {
+    const { deps, spies, log } = makeDeps();
+    const app = createApp(deps);
+    const res = await app.request(`/admin/api/albums/${WEIRD_ENC}`, del('t-admin', { confirm: WEIRD }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({});
+    expect(log).toEqual(['update', `deletePrefix:${WEIRD}/`, `deletePrefix:_thumbs/${WEIRD}/`]);
+    expect(spies.invalidateAlbums).toHaveBeenCalledTimes(1);
+    expect(spies.invalidateImages).toHaveBeenCalledWith(WEIRD);
+    for (const [prefix] of spies.deletePrefix.mock.calls) {
+      expect(prefix.startsWith('_config/')).toBe(false);
+    }
+  });
+
+  it.each([['conflict'], ['invalid']] as const)('editor %s → 409, no deletes', async (edit) => {
+    const { deps, spies } = makeDeps({ edit });
+    const app = createApp(deps);
+    const res = await app.request('/admin/api/albums/al', del('t-admin', { confirm: 'al' }));
+    expect(res.status).toBe(409);
+    expect(spies.deletePrefix).not.toHaveBeenCalled();
+    expect(spies.invalidateAlbums).not.toHaveBeenCalled();
   });
 });

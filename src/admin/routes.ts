@@ -1,11 +1,19 @@
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { Config } from '../config.js';
 import type { Storage } from '../storage.js';
-import { isAdmin, viewersOf, type Policy, type PolicyRead } from '../access.js';
+import {
+  grantViewer,
+  isAdmin,
+  removeAlbum,
+  revokeViewer,
+  viewersOf,
+  type Policy,
+  type PolicyRead,
+} from '../access.js';
 import type { EditResult } from '../policy-editor.js';
-import { isAlbumName } from '../keys.js';
+import { albumPrefix, isAlbumName, originalKey, thumbKey } from '../keys.js';
 import { notFoundPage } from '../views.js';
-import { adminListPage } from './views.js';
+import { adminAlbumPage, adminListPage } from './views.js';
 
 export interface AdminDeps {
   cfg: Config;
@@ -30,6 +38,8 @@ type Env = { Variables: { email: string } };
 const INVALID_POLICY = 'access.yaml đang lỗi — sửa file trên S3 trước';
 const NO_ORIGIN = 'Chưa cấu hình PUBLIC_ORIGIN — không thể chỉnh sửa';
 const MAX_ALBUM_NAME = 100;
+const CONFLICT = 'Dữ liệu vừa thay đổi, tải lại trang';
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function adminRoutes(deps: AdminDeps): Hono<Env> {
   const { cfg, storage, policies } = deps;
@@ -72,6 +82,30 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     return msgs.length === 0 ? null : msgs.join(' · ');
   };
 
+  app.onError((err, c) => {
+    if (c.req.path.startsWith('/admin/api/')) {
+      console.error('admin api error', err);
+      return c.json({ error: 'Lỗi máy chủ, thử lại' }, 500);
+    }
+    console.error(err);
+    return c.text('Internal Server Error', 500);
+  });
+
+  const albumNotFound = (c: Context<Env>) => c.json({ error: 'Không tìm thấy album' }, 404);
+
+  /** Maps a failed policy edit to its 409 response; null when the edit succeeded. */
+  const editFailure = (c: Context<Env>, r: EditResult): Response | null =>
+    r === 'conflict'
+      ? c.json({ error: CONFLICT }, 409)
+      : r === 'invalid'
+        ? c.json({ error: INVALID_POLICY }, 409)
+        : null;
+
+  const currentViewers = async (album: string): Promise<string[]> => {
+    const read = await policies.readForWrite();
+    return viewersOf(read.state === 'ok' ? read.policy : null, album);
+  };
+
   app.use('*', requireAdmin);
   app.use('*', requireSameOrigin);
 
@@ -101,6 +135,73 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     await storage.createAlbumMarker(name);
     storage.invalidateAlbums();
     return c.json({ album: name }, 201);
+  });
+
+  app.get('/a/:album', async (c) => {
+    const album = c.req.param('album');
+    if (!(await adminAlbum(album))) return c.html(notFoundPage(), 404);
+    const read = await policies.readForWrite();
+    const viewers = viewersOf(read.state === 'ok' ? read.policy : null, album);
+    const files = await storage.listImages(album);
+    return c.html(adminAlbumPage(c.var.email, album, viewers, files, banner(read)));
+  });
+
+  app.post('/api/albums/:album/viewers', async (c) => {
+    const blocked = await writeGate(c);
+    if (blocked) return blocked;
+    const album = c.req.param('album');
+    if (!(await adminAlbum(album))) return albumNotFound(c);
+    const body: unknown = await c.req.json().catch(() => null);
+    const raw = (body as { email?: unknown } | null)?.email;
+    const email = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+    if (!EMAIL_RE.test(email)) return c.json({ error: 'Email không hợp lệ' }, 400);
+    const failed = editFailure(c, await deps.editor.update((p) => grantViewer(p, email, album)));
+    if (failed) return failed;
+    return c.json({ viewers: await currentViewers(album) });
+  });
+
+  app.delete('/api/albums/:album/viewers/:email', async (c) => {
+    const blocked = await writeGate(c);
+    if (blocked) return blocked;
+    const album = c.req.param('album');
+    if (!(await adminAlbum(album))) return albumNotFound(c);
+    const email = c.req.param('email');
+    const failed = editFailure(c, await deps.editor.update((p) => revokeViewer(p, email, album)));
+    if (failed) return failed;
+    return c.json({ viewers: await currentViewers(album) });
+  });
+
+  app.delete('/api/albums/:album/photos/:file', async (c) => {
+    const blocked = await writeGate(c);
+    if (blocked) return blocked;
+    const album = c.req.param('album');
+    if (!(await adminAlbum(album))) return albumNotFound(c);
+    const file = c.req.param('file');
+    if (!(await storage.listImages(album)).includes(file)) {
+      return c.json({ error: 'Không tìm thấy ảnh' }, 404);
+    }
+    await storage.deleteKeys([originalKey(cfg, album, file), thumbKey(cfg, album, file)]);
+    storage.invalidateImages(album);
+    return c.json({});
+  });
+
+  app.delete('/api/albums/:album', async (c) => {
+    const blocked = await writeGate(c);
+    if (blocked) return blocked;
+    const album = c.req.param('album');
+    if (!(await adminAlbum(album))) return albumNotFound(c);
+    const body: unknown = await c.req.json().catch(() => null);
+    if ((body as { confirm?: unknown } | null)?.confirm !== album) {
+      return c.json({ error: 'Tên xác nhận không khớp' }, 400);
+    }
+    // Grants first: a failed/conflicting policy write must leave the data untouched.
+    const failed = editFailure(c, await deps.editor.update((p) => removeAlbum(p, album)));
+    if (failed) return failed;
+    await storage.deletePrefix(albumPrefix(cfg, album));
+    await storage.deletePrefix(`${cfg.rootPrefix}_thumbs/${album}/`);
+    storage.invalidateAlbums();
+    storage.invalidateImages(album);
+    return c.json({});
   });
 
   return app;

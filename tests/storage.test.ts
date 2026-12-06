@@ -244,7 +244,9 @@ describe('Storage admin methods', () => {
       { key: 'al/a.jpg', size: 5, storageClass: 'STANDARD' },
       { key: 'al/b.jpg', size: 7, storageClass: 'GLACIER_IR' },
     ]);
-    expect(mock.commandCalls(ListObjectsV2Command)[0]!.args[0].input.Delimiter).toBeUndefined();
+    const calls = mock.commandCalls(ListObjectsV2Command);
+    expect(calls[0]!.args[0].input.Delimiter).toBeUndefined();
+    expect(calls[1]!.args[0].input.ContinuationToken).toBe('t1');
   });
 
   it('exists is true on success, false on 404, rethrows other errors', async () => {
@@ -284,5 +286,11 @@ describe('Storage admin methods', () => {
     const url = await st().presignGet('al/ảnh 50%.jpg', 600, 'ảnh 50%.jpg');
     const cd = new URL(url).searchParams.get('response-content-disposition');
     expect(cd).toBe(`attachment; filename="_nh 50%.jpg"; filename*=UTF-8''%E1%BA%A3nh%2050%25.jpg`);
+  });
+
+  it('presignGet percent-encodes RFC 5987 reserved characters in filename*', async () => {
+    const url = await st().presignGet('al/k.jpg', 600, "Kahn's (1).jpg");
+    const cd = new URL(url).searchParams.get('response-content-disposition');
+    expect(cd).toBe(`attachment; filename="Kahn's (1).jpg"; filename*=UTF-8''Kahn%27s%20%281%29.jpg`);
   });
 });

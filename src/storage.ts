@@ -20,9 +20,13 @@ function isNotFound(err: unknown): boolean {
   return e?.name === 'NoSuchKey' || e?.$metadata?.httpStatusCode === 404;
 }
 
+function rfc5987(name: string): string {
+  return encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
 function contentDisposition(name: string): string {
   const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, '_');
-  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${rfc5987(name)}`;
 }
 
 export type ObjectInfo = { key: string; size: number; storageClass: string };
@@ -151,6 +155,7 @@ export class Storage {
     }
   };
 
+  // S3 rejects an in-place copy that changes nothing, so callers must skip objects already in GLACIER_IR; objects > 5 GB cannot be copied this way.
   archiveInPlace = async (key: string): Promise<void> => {
     const source = `${this.cfg.bucket}/${key}`.split('/').map(encodeURIComponent).join('/');
     await this.s3.send(

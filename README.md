@@ -15,6 +15,7 @@ Gallery ảnh riêng tư lấy ảnh từ S3. Server Node 22 + TypeScript (Hono,
 | `CF_TEAM_DOMAIN` | có | Team domain của Cloudflare Access, ví dụ `myteam.cloudflareaccess.com`. Nếu dán cả `https://...` hoặc dấu `/` cuối thì app tự bỏ đi |
 | `CF_ACCESS_AUD` | có | AUD tag của Access Application |
 | `ADMIN_EMAILS` | không | Danh sách email admin, cách nhau bằng dấu phẩy. Chỉ dùng khi `access.yaml` thiếu hoặc sai cú pháp; khi file hợp lệ thì bị bỏ qua |
+| `PUBLIC_ORIGIN` | không (bắt buộc để chỉnh sửa trên web) | Origin công khai của app, ví dụ `https://photos.example.com` (không có `/` cuối). Dùng kiểm tra CSRF cho trang quản lý và cho CORS của bucket; thiếu thì mọi thao tác ghi bị từ chối (403). Khi chạy local với `DEV_USER_EMAIL` mà không đặt thì mặc định `http://localhost:<PORT>` |
 | `PORT` | không | Railway tự đặt; mặc định `3000` |
 | `DEV_USER_EMAIL` | không | Chỉ dùng khi chạy local, bỏ qua kiểm tra JWT. Server từ chối khởi động nếu đặt cùng `NODE_ENV=production` |
 
@@ -33,7 +34,7 @@ Gallery ảnh riêng tư lấy ảnh từ S3. Server Node 22 + TypeScript (Hono,
 
 ## IAM policy
 
-Tạo IAM user riêng cho app với policy sau (thay `BUCKET` và `ROOT`; nếu không dùng `S3_ROOT_PREFIX` thì `ROOT` là chuỗi rỗng, tức `_thumbs/*`):
+Tạo IAM user riêng cho app với policy sau (thay `BUCKET` và `ROOT`; `ROOT` chính là `S3_ROOT_PREFIX`, ví dụ `photos/`; nếu không dùng thì để rỗng và resource cuối thành `BUCKET/*`):
 
 ```json
 {
@@ -51,14 +52,44 @@ Tạo IAM user riêng cho app với policy sau (thay `BUCKET` và `ROOT`; nếu 
     },
     {
       "Effect": "Allow",
-      "Action": "s3:PutObject",
-      "Resource": "arn:aws:s3:::BUCKET/ROOT_thumbs/*"
+      "Action": ["s3:PutObject", "s3:DeleteObject"],
+      "Resource": "arn:aws:s3:::BUCKET/ROOT*"
     }
   ]
 }
 ```
 
-Ví dụ với `S3_ROOT_PREFIX=photos/` thì resource cuối là `arn:aws:s3:::BUCKET/photos/_thumbs/*`.
+Ví dụ với `S3_ROOT_PREFIX=photos/` thì resource cuối là `arn:aws:s3:::BUCKET/photos/*`. Quyền Put/Delete cần cho thumbnail, tạo/xóa album, upload ảnh (presigned POST được ký bằng credentials của app), ghi `access.yaml` và xóa ảnh.
+
+### CORS của bucket
+
+Upload ảnh đi thẳng từ trình duyệt lên S3 nên bucket cần CORS (S3 > Permissions > CORS), thay `<PUBLIC_ORIGIN>` bằng đúng giá trị biến `PUBLIC_ORIGIN`:
+
+```json
+[
+  {
+    "AllowedOrigins": ["<PUBLIC_ORIGIN>"],
+    "AllowedMethods": ["POST"],
+    "AllowedHeaders": ["*"],
+    "MaxAgeSeconds": 3000
+  }
+]
+```
+
+Ảnh gốc xem qua presigned GET (điều hướng hoặc `<img>`) nên không cần CORS.
+
+## Quản lý album
+
+Admin (email trong `admins:` của `access.yaml`, hoặc `ADMIN_EMAILS` khi file thiếu/sai) thấy link **Quản lý** ở header, dẫn tới `/admin`. Tại đây có thể:
+
+- Tạo album mới (tối đa 100 ký tự).
+- Thêm/xóa người xem cho từng album.
+- Tải ảnh lên (kéo thả hoặc chọn file; tối đa 30 MB mỗi ảnh, tải 3 ảnh song song, không ghi đè ảnh trùng tên).
+- Xóa từng ảnh, hoặc xóa cả album (phải gõ lại tên album để xác nhận).
+
+Danh sách `admins:` vẫn chỉ sửa trực tiếp trong file trên S3, không sửa được trên web. Mọi thao tác ghi cần `PUBLIC_ORIGIN`. Nếu `access.yaml` đang lỗi cú pháp, trang quản lý hiện cảnh báo và chặn mọi thao tác ghi cho tới khi bạn sửa file.
+
+Lưu ý: khi sửa người xem trên web, app ghi lại toàn bộ `access.yaml` nên **comment trong file sẽ bị mất** và các mục được sắp xếp lại (`admins` theo thứ tự chữ cái, `users` theo email).
 
 ## `access.yaml`
 

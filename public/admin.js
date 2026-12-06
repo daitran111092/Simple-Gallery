@@ -13,7 +13,7 @@
     messageEl.hidden = !text;
   }
 
-  var LOST = 'Mất kết nối hoặc phiên đăng nhập đã hết hạn — tải lại trang';
+  var LOST = 'Connection lost or your sign-in expired — reload the page';
 
   function api(method, url, body) {
     return fetch(url, {
@@ -33,7 +33,7 @@
       }
       var data = r.data || {};
       if (!r.res.ok) {
-        var text = data.error || 'Lỗi, thử lại';
+        var text = data.error || 'Error, try again';
         showMessage(text);
         throw new Error(text);
       }
@@ -76,7 +76,7 @@
       if (!viewers.length) {
         if (list) list.remove();
         if (!empty) {
-          empty = el('p', 'empty', 'Chưa có người xem nào.');
+          empty = el('p', 'empty', 'No viewers yet.');
           viewersSection.insertBefore(empty, addForm);
         }
         return;
@@ -92,7 +92,7 @@
         li.setAttribute('data-email', email);
         li.appendChild(el('span', 'email', email));
         li.appendChild(document.createTextNode(' '));
-        var b = el('button', 'remove-viewer', 'Xoá');
+        var b = el('button', 'remove-viewer', 'Remove');
         b.type = 'button';
         li.appendChild(b);
         list.appendChild(li);
@@ -135,7 +135,7 @@
       var tile = b.closest('.item');
       var file = tile && tile.getAttribute('data-file');
       if (!file) return;
-      if (!confirm('Xóa ảnh này?')) return;
+      if (!confirm('Delete this photo?')) return;
       api('DELETE', API + '/' + encodeURIComponent(photoAlbum) + '/photos/' + encodeURIComponent(file))
         .then(function () { tile.remove(); })
         .catch(swallow);
@@ -148,10 +148,10 @@
   if (deleteBtn && dangerSection) {
     var dangerAlbum = dangerSection.getAttribute('data-album');
     deleteBtn.addEventListener('click', function () {
-      var typed = prompt('Gõ tên album để xác nhận xóa');
+      var typed = prompt('Type the album name to confirm deleting it');
       if (typed === null) return;
       if (typed !== dangerAlbum) {
-        showMessage('Tên xác nhận không khớp');
+        showMessage('The name you typed does not match');
         return;
       }
       api('DELETE', API + '/' + encodeURIComponent(dangerAlbum), { confirm: typed })
@@ -167,7 +167,7 @@
       if (processBtn.disabled) return;
       processBtn.disabled = true;
       api('POST', API + '/' + encodeURIComponent(photosSection.getAttribute('data-album')) + '/process')
-        .then(function (data) { showMessage('Đã xếp hàng ' + data.queued + ' ảnh'); })
+        .then(function (data) { showMessage('Queued ' + data.queued + (data.queued === 1 ? ' photo' : ' photos')); })
         .catch(swallow)
         .then(function () { processBtn.disabled = false; });
     });
@@ -196,8 +196,8 @@
       var bar = el('progress', 'upload-bar');
       bar.max = 100;
       bar.value = 0;
-      var status = el('span', 'upload-status', 'Đang chờ…');
-      var retry = el('button', 'upload-retry', 'Thử lại');
+      var status = el('span', 'upload-status', 'Waiting…');
+      var retry = el('button', 'upload-retry', 'Retry');
       retry.type = 'button';
       retry.hidden = true;
       li.appendChild(name);
@@ -225,7 +225,7 @@
       queued.catch(swallow).then(function () { return api('POST', base + '/refresh'); }).then(function () {
         // Keep failed rows (with their retry buttons) visible; reload once all are fine.
         if (uploadList.querySelector('.error')) {
-          showMessage('Một số ảnh lỗi — thử lại rồi tải lại trang để xem ảnh mới');
+          showMessage('Some photos failed — retry them, then reload the page to see the new photos');
         } else {
           location.reload();
         }
@@ -263,13 +263,13 @@
           entry.li.classList.remove('error');
           entry.retry.hidden = true;
           entry.bar.value = 100;
-          entry.status.textContent = 'Xong';
+          entry.status.textContent = 'Done';
           entry.li.classList.add('done');
           succeeded++;
           succeededNames.push(entry.file.name);
           settle();
         } else {
-          fail(entry, 'Lỗi upload');
+          fail(entry, 'Upload failed');
         }
         pump();
       };
@@ -283,7 +283,7 @@
     // Presign one batch (<= MAX_BATCH) then queue the accepted files.
     var presignBatch = function (entries) {
       entries.forEach(function (e) {
-        e.status.textContent = 'Đang chuẩn bị…';
+        e.status.textContent = 'Preparing…';
         e.retry.hidden = true;
         e.li.classList.remove('error');
         e.bar.value = 0;
@@ -296,15 +296,15 @@
           var r = data.results && data.results[i];
           if (r && r.ok) {
             entry.presign = { url: r.url, fields: r.fields };
-            entry.status.textContent = 'Đang tải lên…';
+            entry.status.textContent = 'Uploading…';
             queue.push(entry);
           } else {
-            fail(entry, (r && r.error) || 'Lỗi upload');
+            fail(entry, (r && r.error) || 'Upload failed');
           }
         });
         pump();
       }).catch(function (err) {
-        entries.forEach(function (entry) { fail(entry, err.message || 'Lỗi upload'); });
+        entries.forEach(function (entry) { fail(entry, err.message || 'Upload failed'); });
       });
     };
 

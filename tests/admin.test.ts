@@ -149,7 +149,7 @@ describe('admin guard', () => {
       method === 'GET' ? { headers: hdr('t-alice') } : post('t-alice', { name: 'x' }),
     );
     expect(res.status).toBe(404);
-    expect(await res.text()).toContain('Không tìm thấy trang này.');
+    expect(await res.text()).toContain('Page not found.');
     expect(res.headers.get('cache-control')).toBe('private, no-store');
     expectNoWrites(spies);
     expect(spies.listImages).not.toHaveBeenCalled();
@@ -181,40 +181,40 @@ describe('GET /admin', () => {
     expect(res.headers.get('content-security-policy')).toBe("frame-ancestors 'none'");
     const body = await res.text();
     expect(body).toContain('href="/admin/a/al"');
-    expect(body).toContain('2 ảnh');
-    expect(body).toContain('2 người xem');
+    expect(body).toContain('2 photos');
+    expect(body).toContain('2 viewers');
     expect(body).toContain('href="/admin/a/empty"');
-    expect(body).toContain('0 ảnh');
-    expect(body).toContain('1 người xem');
+    expect(body).toContain('0 photos');
+    expect(body).toContain('1 viewer<');
     expect(body).toContain('id="create-album"');
     expect(body).toContain('src="/static/admin.js"');
-    expect(body).toContain('<a href="/admin">Quản lý</a>');
+    expect(body).toContain('<a href="/admin">Manage</a>');
     expect(body).not.toContain('class="banner"');
   });
 
   it('shows the invalid-policy banner and still renders rows', async () => {
     const app = createApp(makeDeps({ read: 'invalid' }).deps);
     const body = await (await app.request('/admin', { headers: hdr('t-admin') })).text();
-    expect(body).toContain('access.yaml đang lỗi — sửa file trên S3 trước');
+    expect(body).toContain('access.yaml is invalid — fix the file on S3 first');
     expect(body).toContain('href="/admin/a/al"');
   });
 
   it('shows the PUBLIC_ORIGIN banner when unset', async () => {
     const app = createApp(makeDeps({ publicOrigin: null }).deps);
     const body = await (await app.request('/admin', { headers: hdr('t-admin') })).text();
-    expect(body).toContain('Chưa cấu hình PUBLIC_ORIGIN — không thể chỉnh sửa');
+    expect(body).toContain('PUBLIC_ORIGIN is not set — editing is disabled');
     expect(body).toContain('href="/admin/a/al"');
   });
 
-  it('shows Quản lý in the header for admins only', async () => {
+  it('shows Manage in the header for admins only', async () => {
     const app = createApp(makeDeps().deps);
     const asAdmin = await (await app.request('/', { headers: hdr('t-admin') })).text();
-    expect(asAdmin).toContain('<a href="/admin">Quản lý</a>');
+    expect(asAdmin).toContain('<a href="/admin">Manage</a>');
     const asAdminAlbum = await (await app.request('/a/al', { headers: hdr('t-admin') })).text();
-    expect(asAdminAlbum).toContain('<a href="/admin">Quản lý</a>');
+    expect(asAdminAlbum).toContain('<a href="/admin">Manage</a>');
     for (const url of ['/', '/a/al']) {
       const body = await (await app.request(url, { headers: hdr('t-alice') })).text();
-      expect(body, url).not.toContain('Quản lý');
+      expect(body, url).not.toContain('href="/admin"');
     }
   });
 });
@@ -266,7 +266,7 @@ describe('POST /admin/api/albums', () => {
     const app = createApp(deps);
     const res = await app.request('/admin/api/albums', post('t-admin', { name }));
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'Tên album không hợp lệ' });
+    expect(await res.json()).toEqual({ error: 'Invalid album name' });
     expectNoWrites(spies);
   });
 
@@ -293,7 +293,7 @@ describe('POST /admin/api/albums', () => {
     const app = createApp(deps);
     const res = await app.request('/admin/api/albums', post('t-admin', { name: 'al' }));
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'Album đã tồn tại' });
+    expect(await res.json()).toEqual({ error: 'Album already exists' });
     expectNoWrites(spies);
   });
 
@@ -302,7 +302,7 @@ describe('POST /admin/api/albums', () => {
     const app = createApp(deps);
     const res = await app.request('/admin/api/albums', post('t-admin', { name: 'new' }));
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'access.yaml đang lỗi — sửa file trên S3 trước' });
+    expect(await res.json()).toEqual({ error: 'access.yaml is invalid — fix the file on S3 first' });
     expectNoWrites(spies);
   });
 });
@@ -329,7 +329,7 @@ describe('album admin: guard', () => {
           : del('t-alice', { confirm: WEIRD }),
     );
     expect(res.status).toBe(404);
-    expect(await res.text()).toContain('Không tìm thấy trang này.');
+    expect(await res.text()).toContain('Page not found.');
     expectNoWrites(spies);
     expect(spies.listImages).not.toHaveBeenCalled();
     expect(spies.readForWrite).not.toHaveBeenCalled();
@@ -352,7 +352,7 @@ describe('album admin: guard', () => {
     const app = createApp(deps);
     const res = await app.request('/admin/api/albums', post('t-admin', { name: 'new' }));
     expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ error: 'Lỗi máy chủ, thử lại' });
+    expect(await res.json()).toEqual({ error: 'Server error, try again' });
     expect(err).toHaveBeenCalled();
     err.mockRestore();
   });
@@ -368,7 +368,7 @@ describe('album admin: guard', () => {
     const init = method === 'POST' ? post('t-admin', { email: 'bob@x.com' }) : del('t-admin', { confirm: 'nope' });
     const res = await app.request(url, init);
     expect(res.status).toBe(404);
-    expect(await res.json()).toEqual({ error: 'Không tìm thấy album' });
+    expect(await res.json()).toEqual({ error: 'Album not found' });
     expectNoWrites(spies);
   });
 
@@ -376,7 +376,7 @@ describe('album admin: guard', () => {
     const app = createApp(makeDeps().deps);
     const res = await app.request('/admin/a/nope', { headers: hdr('t-admin') });
     expect(res.status).toBe(404);
-    expect(await res.text()).toContain('Không tìm thấy trang này.');
+    expect(await res.text()).toContain('Page not found.');
   });
 });
 
@@ -406,7 +406,7 @@ describe('GET /admin/a/:album', () => {
     const app = createApp(makeDeps({ read: 'invalid' }).deps);
     const body = await (await app.request('/admin/a/al', { headers: hdr('t-admin') })).text();
     expect(body).toContain('class="banner"');
-    expect(body).toContain('access.yaml đang lỗi — sửa file trên S3 trước');
+    expect(body).toContain('access.yaml is invalid — fix the file on S3 first');
   });
 });
 
@@ -414,15 +414,15 @@ describe('GET /admin/a/:album pending', () => {
   it('shows the pending count and process button', async () => {
     const app = createApp(makeDeps({ pending: ['a.jpg', 'b.jpg', 'c.jpg'] }).deps);
     const body = await (await app.request('/admin/a/al', { headers: hdr('t-admin') })).text();
-    expect(body).toContain('3 ảnh chưa xử lý');
+    expect(body).toContain('3 photos not processed yet');
     expect(body).toContain('id="process-pending"');
-    expect(body).toContain('Xử lý ngay');
+    expect(body).toContain('Process now');
   });
 
   it('shows neither when nothing is pending', async () => {
     const app = createApp(makeDeps().deps);
     const body = await (await app.request('/admin/a/al', { headers: hdr('t-admin') })).text();
-    expect(body).not.toContain('chưa xử lý');
+    expect(body).not.toContain('not processed');
     expect(body).not.toContain('process-pending');
   });
 });
@@ -440,7 +440,7 @@ describe('POST process', () => {
     const { deps, spies } = makeDeps();
     const res = await createApp(deps).request('/admin/api/albums/al/process', post('t-admin', { files: ['nope.jpg'] }));
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'Danh sách file không hợp lệ' });
+    expect(await res.json()).toEqual({ error: 'Invalid file list' });
     expect(spies.enqueue).not.toHaveBeenCalled();
   });
 
@@ -481,7 +481,7 @@ describe('viewers API', () => {
     const app = createApp(deps);
     const res = await app.request('/admin/api/albums/al/viewers', post('t-admin', { email: 'bob@' }));
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'Email không hợp lệ' });
+    expect(await res.json()).toEqual({ error: 'Invalid email' });
     expectNoWrites(spies);
   });
 
@@ -490,7 +490,7 @@ describe('viewers API', () => {
     const app = createApp(deps);
     const res = await app.request('/admin/api/albums/al/viewers', post('t-admin', { email: 'c@x.com' }));
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'Dữ liệu vừa thay đổi, tải lại trang' });
+    expect(await res.json()).toEqual({ error: 'The data just changed — reload the page' });
   });
 
   it('invalid policy → 409, no edit', async () => {
@@ -543,7 +543,7 @@ describe('DELETE album', () => {
     for (const body of [{ confirm: 'AL' }, {}, undefined]) {
       const res = await app.request('/admin/api/albums/al', del('t-admin', body));
       expect(res.status).toBe(400);
-      expect(await res.json()).toEqual({ error: 'Tên xác nhận không khớp' });
+      expect(await res.json()).toEqual({ error: 'The name you typed does not match' });
     }
     expectNoWrites(spies);
   });
@@ -568,7 +568,7 @@ describe('DELETE album', () => {
     const app = createApp(deps);
     const res = await app.request('/admin/api/albums/al', del('t-admin', { confirm: 'al' }));
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'Không thể xoá thư mục chứa access.yaml' });
+    expect(await res.json()).toEqual({ error: 'Cannot delete the folder that holds access.yaml' });
     expectNoWrites(spies);
   });
 
@@ -609,14 +609,14 @@ describe('POST uploads', () => {
     expect(await res.json()).toEqual({
       results: [
         { name: 'ok.jpg', ok: true, url: 'u', fields: {} },
-        { name: 'a.jpg', ok: false, error: 'Đã tồn tại' },
-        { name: 'a.heic', ok: false, error: 'Không phải ảnh được hỗ trợ' },
-        { name: 'big.jpg', ok: false, error: 'Ảnh lớn hơn 30 MB' },
-        { name: '../x.jpg', ok: false, error: 'Tên file không hợp lệ' },
-        { name: 'note.jpg', ok: false, error: 'Không phải ảnh được hỗ trợ' },
-        { name: 'empty.jpg', ok: false, error: 'File rỗng' },
-        { name: 'ok.jpg', ok: false, error: 'Đã tồn tại' },
-        { name: '${filename}.jpg', ok: false, error: 'Tên file không hợp lệ' },
+        { name: 'a.jpg', ok: false, error: 'Already exists' },
+        { name: 'a.heic', ok: false, error: 'Not a supported image' },
+        { name: 'big.jpg', ok: false, error: 'Larger than 30 MB' },
+        { name: '../x.jpg', ok: false, error: 'Invalid file name' },
+        { name: 'note.jpg', ok: false, error: 'Not a supported image' },
+        { name: 'empty.jpg', ok: false, error: 'Empty file' },
+        { name: 'ok.jpg', ok: false, error: 'Already exists' },
+        { name: '${filename}.jpg', ok: false, error: 'Invalid file name' },
         { name: 'top.jpg', ok: true, url: 'u', fields: {} },
       ],
     });
@@ -652,8 +652,8 @@ describe('POST uploads', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
       results: [
-        { name: 'x.jpg', ok: false, error: 'Tên file không hợp lệ' },
-        { name: 'y.png', ok: false, error: 'Tên file không hợp lệ' },
+        { name: 'x.jpg', ok: false, error: 'Invalid file name' },
+        { name: 'y.png', ok: false, error: 'Invalid file name' },
       ],
     });
     expect(spies.presignUpload).not.toHaveBeenCalled();
@@ -735,7 +735,7 @@ describe('POST create album ${ guard', () => {
     const app = createApp(deps);
     const res = await app.request('/admin/api/albums', post('t-admin', { name: 'x${filename}' }));
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'Tên album không hợp lệ' });
+    expect(await res.json()).toEqual({ error: 'Invalid album name' });
     expect(spies.createAlbumMarker).not.toHaveBeenCalled();
   });
 });

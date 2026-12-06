@@ -11,7 +11,7 @@
   box.hidden = true;
   box.setAttribute('role', 'dialog');
   box.setAttribute('aria-modal', 'true');
-  box.setAttribute('aria-label', 'Xem ảnh');
+  box.setAttribute('aria-label', 'Photo viewer');
 
   function btn(cls, label, text) {
     var b = document.createElement('button');
@@ -25,16 +25,16 @@
   var img = document.createElement('img');
   img.className = 'lb-img';
   img.alt = '';
-  var prev = btn('lb-prev', 'Ảnh trước', '‹');
-  var next = btn('lb-next', 'Ảnh sau', '›');
-  var close = btn('lb-close', 'Đóng', '×');
+  var prev = btn('lb-prev', 'Previous photo', '‹');
+  var next = btn('lb-next', 'Next photo', '›');
+  var close = btn('lb-close', 'Close', '×');
   var count = document.createElement('div');
   count.className = 'lb-count';
   count.setAttribute('aria-live', 'polite');
   var open = document.createElement('a');
   open.className = 'lb-open';
   open.setAttribute('download', '');
-  open.textContent = 'Tải ảnh gốc';
+  open.textContent = 'Download original';
   box.append(img, prev, next, close, count, open);
   document.body.appendChild(box);
 

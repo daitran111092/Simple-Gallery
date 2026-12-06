@@ -96,12 +96,12 @@ Upload ảnh đi thẳng từ trình duyệt lên S3 nên bucket cần CORS (S3 
 
 ## Quản lý album
 
-Admin (email trong `admins:` của `access.yaml`, hoặc `ADMIN_EMAILS` khi file thiếu/sai) thấy link **Quản lý** ở header, dẫn tới `/admin`. Tại đây có thể:
+Admin (email trong `admins:` của `access.yaml`, hoặc `ADMIN_EMAILS` khi file thiếu/sai) thấy link **Manage** ở header, dẫn tới `/admin`. Tại đây có thể:
 
 - Tạo album mới (tối đa 100 ký tự).
 - Thêm/xóa người xem cho từng album.
 - Tải ảnh lên (kéo thả hoặc chọn file; tối đa 30 MB mỗi ảnh, tải 3 ảnh song song, không ghi đè ảnh trùng tên).
-- Xử lý ảnh: ảnh tải lên từ web được xử lý nền (tạo bản xem 2560px và thumbnail, sau đó chuyển ảnh gốc sang `GLACIER_IR`). Nếu còn ảnh chưa xử lý, trang album hiện "N ảnh chưa xử lý" kèm nút **Xử lý ngay** để chạy lại.
+- Xử lý ảnh: ảnh tải lên từ web được xử lý nền (tạo bản xem 2560px và thumbnail, sau đó chuyển ảnh gốc sang `GLACIER_IR`). Nếu còn ảnh chưa xử lý, trang album hiện "N photos not processed yet" kèm nút **Process now** để chạy lại.
 - Xóa từng ảnh, hoặc xóa cả album (phải gõ lại tên album để xác nhận).
 
 Danh sách `admins:` vẫn chỉ sửa trực tiếp trong file trên S3, không sửa được trên web. Mọi thao tác ghi cần `PUBLIC_ORIGIN`. Nếu `access.yaml` đang lỗi cú pháp, trang quản lý hiện cảnh báo và chặn mọi thao tác ghi cho tới khi bạn sửa file.
@@ -113,7 +113,7 @@ Hạn chế đã biết:
 - Thumbnail/ảnh bìa của ảnh đã xóa có thể vẫn hiện trong trình duyệt đã cache tới 7 ngày (kể cả sau khi thu hồi quyền người xem).
 - Nếu đang tải ảnh lên đúng lúc album bị xóa, album có thể bị tạo lại (không có người xem nào).
 - Bản xem bị xóa bên ngoài app (ví dụ trên S3 console) vẫn được app trỏ tới cho đến khi server khởi động lại.
-- Album đã import mà thiếu bản xem: chạy lại lệnh import trên máy rẻ hơn bấm "Xử lý ngay", vì "Xử lý ngay" phải đọc ảnh gốc từ Glacier trên server.
+- Album đã import mà thiếu bản xem: chạy lại lệnh import trên máy rẻ hơn bấm "Process now", vì "Process now" phải đọc ảnh gốc từ Glacier trên server.
 
 ## Đưa nhiều ảnh lên (import từ máy)
 

@@ -100,7 +100,7 @@ describe('GET /', () => {
     const body = await res.text();
     expect(body).toContain('alice@x.com');
     expect(body).toContain('href="/cdn-cgi/access/logout"');
-    expect(body).toContain('Đăng xuất');
+    expect(body).toContain('Sign out');
     expect(body).toContain('href="/a/al"');
     expect(body).toContain(`href="/a/${encodeURIComponent(WEIRD)}"`);
     expect(body).toContain('src="/cover/al"');
@@ -122,7 +122,7 @@ describe('GET /', () => {
     const app = createApp(makeDeps().deps);
     const res = await app.request('/', as('t-stranger'));
     expect(res.status).toBe(200);
-    expect(await res.text()).toContain('Bạn chưa được cấp quyền xem album nào.');
+    expect(await res.text()).toContain('No albums have been shared with you yet.');
   });
 });
 
@@ -153,7 +153,7 @@ describe('album page', () => {
     const app = createApp(makeDeps().deps);
     const res = await app.request('/a/empty', alice);
     expect(res.status).toBe(200);
-    expect(await res.text()).toContain('Album này chưa có ảnh.');
+    expect(await res.text()).toContain('This album has no photos yet.');
   });
 
   it('escapes album names in HTML', async () => {

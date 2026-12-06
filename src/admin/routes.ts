@@ -37,9 +37,9 @@ export interface AdminDeps {
 
 type Env = { Variables: { email: string } };
 
-const INVALID_POLICY = 'access.yaml đang lỗi — sửa file trên S3 trước';
-const NO_ORIGIN = 'Chưa cấu hình PUBLIC_ORIGIN — không thể chỉnh sửa';
-const CONFLICT = 'Dữ liệu vừa thay đổi, tải lại trang';
+const INVALID_POLICY = 'access.yaml is invalid — fix the file on S3 first';
+const NO_ORIGIN = 'PUBLIC_ORIGIN is not set — editing is disabled';
+const CONFLICT = 'The data just changed — reload the page';
 const MAX_UPLOAD_BYTES = 31457280;
 const MAX_UPLOAD_FILES = 50;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -88,13 +88,13 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
   app.onError((err, c) => {
     if (c.req.path.startsWith('/admin/api/')) {
       console.error('admin api error', err);
-      return c.json({ error: 'Lỗi máy chủ, thử lại' }, 500);
+      return c.json({ error: 'Server error, try again' }, 500);
     }
     console.error(err);
     return c.text('Internal Server Error', 500);
   });
 
-  const albumNotFound = (c: Context<Env>) => c.json({ error: 'Không tìm thấy album' }, 404);
+  const albumNotFound = (c: Context<Env>) => c.json({ error: 'Album not found' }, 404);
 
   /** Maps a failed policy edit to its 409 response; null when the edit succeeded. */
   const editFailure = (c: Context<Env>, r: EditResult): Response | null =>
@@ -138,9 +138,9 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     const body: unknown = await c.req.json().catch(() => null);
     const name = (body as { name?: unknown } | null)?.name;
     if (typeof name !== 'string' || !isValidNewAlbumName(name)) {
-      return c.json({ error: 'Tên album không hợp lệ' }, 400);
+      return c.json({ error: 'Invalid album name' }, 400);
     }
-    if (await adminAlbum(name)) return c.json({ error: 'Album đã tồn tại' }, 409);
+    if (await adminAlbum(name)) return c.json({ error: 'Album already exists' }, 409);
     await storage.createAlbumMarker(name);
     storage.invalidateAlbums();
     return c.json({ album: name }, 201);
@@ -164,7 +164,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     const body: unknown = await c.req.json().catch(() => null);
     const raw = (body as { email?: unknown } | null)?.email;
     const email = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-    if (!EMAIL_RE.test(email)) return c.json({ error: 'Email không hợp lệ' }, 400);
+    if (!EMAIL_RE.test(email)) return c.json({ error: 'Invalid email' }, 400);
     const failed = editFailure(c, await deps.editor.update((p) => grantViewer(p, email, album)));
     if (failed) return failed;
     return c.json({ viewers: await currentViewers(album) });
@@ -188,7 +188,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     if (!(await adminAlbum(album))) return albumNotFound(c);
     const file = c.req.param('file');
     if (!(await storage.listImages(album)).includes(file)) {
-      return c.json({ error: 'Không tìm thấy ảnh' }, 404);
+      return c.json({ error: 'Photo not found' }, 404);
     }
     await storage.deleteKeys([
       originalKey(cfg, album, file),
@@ -207,10 +207,10 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     if (!(await adminAlbum(album))) return albumNotFound(c);
     const body: unknown = await c.req.json().catch(() => null);
     if ((body as { confirm?: unknown } | null)?.confirm !== album) {
-      return c.json({ error: 'Tên xác nhận không khớp' }, 400);
+      return c.json({ error: 'The name you typed does not match' }, 400);
     }
     if (accessKey(cfg).startsWith(albumPrefix(cfg, album))) {
-      return c.json({ error: 'Không thể xoá thư mục chứa access.yaml' }, 409);
+      return c.json({ error: 'Cannot delete the folder that holds access.yaml' }, 409);
     }
     // Grants first: a failed/conflicting policy write must leave the data untouched.
     const failed = editFailure(c, await deps.editor.update((p) => removeAlbum(p, album)));
@@ -236,7 +236,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     const body: unknown = await c.req.json().catch(() => null);
     const files = (body as { files?: unknown } | null)?.files;
     if (!Array.isArray(files) || files.length === 0 || files.length > MAX_UPLOAD_FILES) {
-      return c.json({ error: 'Danh sách file không hợp lệ' }, 400);
+      return c.json({ error: 'Invalid file list' }, 400);
     }
     const wellFormed = files.every(
       (f): f is { name: string; size: number; type: string } =>
@@ -246,7 +246,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
         typeof (f as { type?: unknown }).type === 'string' &&
         Number.isFinite((f as { size?: unknown }).size),
     );
-    if (!wellFormed) return c.json({ error: 'Danh sách file không hợp lệ' }, 400);
+    if (!wellFormed) return c.json({ error: 'Invalid file list' }, 400);
     const items = files as { name: string; size: number; type: string }[];
 
     const taken = new Set(await storage.listImagesFresh(album));
@@ -255,11 +255,11 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     for (const { name, size, type } of items) {
       const fail = (error: string) => results.push({ name, ok: false, error });
       // S3 presigned POST treats ${...} anywhere in the key as a substitution variable.
-      if (!isSafeName(name) || originalKey(cfg, album, name).includes('${')) fail('Tên file không hợp lệ');
-      else if (!isImageFile(name) || !type.startsWith('image/')) fail('Không phải ảnh được hỗ trợ');
-      else if (size <= 0) fail('File rỗng');
-      else if (size > MAX_UPLOAD_BYTES) fail('Ảnh lớn hơn 30 MB');
-      else if (taken.has(name)) fail('Đã tồn tại');
+      if (!isSafeName(name) || originalKey(cfg, album, name).includes('${')) fail('Invalid file name');
+      else if (!isImageFile(name) || !type.startsWith('image/')) fail('Not a supported image');
+      else if (size <= 0) fail('Empty file');
+      else if (size > MAX_UPLOAD_BYTES) fail('Larger than 30 MB');
+      else if (taken.has(name)) fail('Already exists');
       else {
         taken.add(name);
         stale.push(thumbKey(cfg, album, name), viewKey(cfg, album, name));
@@ -289,7 +289,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
         requested.length > MAX_UPLOAD_FILES ||
         !requested.every((f): f is string => typeof f === 'string' && inAlbum.has(f))
       ) {
-        return c.json({ error: 'Danh sách file không hợp lệ' }, 400);
+        return c.json({ error: 'Invalid file list' }, 400);
       }
       files = requested;
     }

@@ -7,7 +7,7 @@ type Html = HtmlEscapedString | Promise<HtmlEscapedString>;
 export const path = (...segs: string[]): string => '/' + segs.map(encodeURIComponent).join('/');
 
 export interface LayoutOpts {
-  /** Show the "Quản lý" link in the header. */
+  /** Show the "Manage" link in the header. */
   admin?: boolean;
   /** Extra deferred script loaded after gallery.js. */
   script?: string;
@@ -15,7 +15,7 @@ export interface LayoutOpts {
 
 export function layout(title: string, email: string | null, body: Html, opts: LayoutOpts = {}): HtmlEscapedString {
   return html`<!doctype html>
-<html lang="vi">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -31,7 +31,7 @@ ${decorHtml()}
 <a class="brand" href="/">${raw(BRAND_LOGO)}Photos</a>
 ${email === null
   ? ''
-  : html`<span class="user">${opts.admin ? html`<a href="/admin">Quản lý</a> ` : ''}<span class="email">${email}</span> <a href="/cdn-cgi/access/logout">Đăng xuất</a></span>`}
+  : html`<span class="user">${opts.admin ? html`<a href="/admin">Manage</a> ` : ''}<span class="email">${email}</span> <a href="/cdn-cgi/access/logout">Sign out</a></span>`}
 </header>
 <main>
 ${body}
@@ -46,7 +46,7 @@ ${opts.script ? html`<script src="${opts.script}" defer></script>
 export function albumListPage(email: string, albums: string[], admin = false): HtmlEscapedString {
   const body =
     albums.length === 0
-      ? html`<p class="empty">Bạn chưa được cấp quyền xem album nào.</p>`
+      ? html`<p class="empty">No albums have been shared with you yet.</p>`
       : html`<div class="albums">
 ${albums.map(
   (a) => html`<a class="album" href="${path('a', a)}"><img loading="lazy" src="${path('cover', a)}" alt="" onerror="this.classList.add('broken')"><span class="name">${a}</span></a>
@@ -58,7 +58,7 @@ ${albums.map(
 export function albumPage(email: string, album: string, files: string[], admin = false): HtmlEscapedString {
   const body = html`<h1>${album}</h1>
 ${files.length === 0
-  ? html`<p class="empty">Album này chưa có ảnh.</p>`
+  ? html`<p class="empty">This album has no photos yet.</p>`
   : html`<div class="grid">
 ${files.map((f) => {
   const full = path('view', album, f);
@@ -69,5 +69,5 @@ ${files.map((f) => {
 }
 
 export function notFoundPage(): HtmlEscapedString {
-  return layout('Không tìm thấy', null, html`<p class="empty">Không tìm thấy trang này.</p> <a href="/">Về trang chủ</a>`);
+  return layout('Not found', null, html`<p class="empty">Page not found.</p> <a href="/">Back to albums</a>`);
 }

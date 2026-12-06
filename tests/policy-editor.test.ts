@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { PolicyEditor } from '../src/policy-editor.js';
-import { grantViewer, parsePolicy, PolicyStore, type PolicyRead } from '../src/access.js';
+import { grantViewer, removeAlbum, revokeViewer, parsePolicy, PolicyStore, type PolicyRead } from '../src/access.js';
 
 const policy = parsePolicy('admins: [o@x.com]\nusers:\n  a@x.com: [al]\n');
 
@@ -38,6 +38,17 @@ describe('PolicyEditor', () => {
     const [, body, , cond] = put.mock.calls[0] as unknown as [string, string, string, unknown];
     expect(cond).toEqual({ ifNoneMatch: '*' });
     expect([...parsePolicy(body).admins]).toEqual(['fb@x.com']);
+  });
+  it('missing + removeAlbum: unchanged, no write', async () => {
+    const { store, put, ed } = setup({ state: 'missing' });
+    expect(await ed.update((p) => removeAlbum(p, 'al'))).toBe('unchanged');
+    expect(put).not.toHaveBeenCalled();
+    expect(store.invalidate).not.toHaveBeenCalled();
+  });
+  it('missing + revoke: unchanged, no write', async () => {
+    const { put, ed } = setup({ state: 'missing' });
+    expect(await ed.update((p) => revokeViewer(p, 'a@x.com', 'al'))).toBe('unchanged');
+    expect(put).not.toHaveBeenCalled();
   });
   it('unchanged: no write', async () => {
     const { store, put, ed } = setup({ state: 'ok', policy, etag: 'e' });

@@ -18,7 +18,10 @@ export class PolicyEditor {
       read.state === 'ok'
         ? read.policy
         : { admins: new Set(this.fallbackAdmins.map((e) => e.toLowerCase())), users: new Map() };
-    const body = serializePolicy(mutate(base));
+    const next = mutate(base);
+    // Nothing to grant and no file yet: don't create access.yaml (would freeze ADMIN_EMAILS into it).
+    if (read.state === 'missing' && next.users.size === 0) return 'unchanged';
+    const body = serializePolicy(next);
     if (read.state === 'ok' && body === serializePolicy(read.policy)) return 'unchanged';
     const cond = read.state === 'ok' ? { ifMatch: read.etag } : { ifNoneMatch: '*' as const };
     const result = await this.put(this.key, body, 'text/yaml; charset=utf-8', cond);

@@ -25,9 +25,12 @@ Gallery ảnh riêng tư lấy ảnh từ S3. Server Node 22 + TypeScript (Hono,
 <bucket>/<S3_ROOT_PREFIX>
   wedding-2025/IMG_0001.jpg
   dalat-trip/...
-  _thumbs/<album>/<file>.webp     # app tự sinh
+  _thumbs/<album>/<file>.webp     # app tự sinh (480px)
+  _views/<album>/<file>           # app tự sinh, bản xem 2560px
   _config/access.yaml
 ```
+
+- Ảnh gốc (JPG) nằm ở storage class `GLACIER_IR`: rẻ hơn, vẫn đọc ngay (truy xuất theo mili giây). Lightbox xem bản 2560px trong `_views/`; nút tải xuống mới lấy ảnh gốc.
 
 - Album là thư mục cấp một ngay dưới gốc; thư mục bắt đầu bằng `_` hoặc `.` bị bỏ qua.
 - Hỗ trợ `.jpg .jpeg .png .webp .gif`. File khác bị bỏ qua.
@@ -52,14 +55,27 @@ Tạo IAM user riêng cho app với policy sau (thay `BUCKET` và `ROOT`; `ROOT`
     },
     {
       "Effect": "Allow",
-      "Action": ["s3:PutObject", "s3:DeleteObject"],
+      "Action": ["s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
       "Resource": "arn:aws:s3:::BUCKET/ROOT*"
     }
   ]
 }
 ```
 
-Ví dụ với `S3_ROOT_PREFIX=photos/` thì resource cuối là `arn:aws:s3:::BUCKET/photos/*`. Quyền Put/Delete cần cho thumbnail, tạo/xóa album, upload ảnh (presigned POST được ký bằng credentials của app), ghi `access.yaml` và xóa ảnh.
+Ví dụ với `S3_ROOT_PREFIX=photos/` thì resource cuối là `arn:aws:s3:::BUCKET/photos/*`. Quyền Put/Delete cần cho thumbnail, bản xem 2560px, chuyển ảnh gốc sang `GLACIER_IR`, import từ máy (`AbortMultipartUpload` để hủy upload lớn bị lỗi), tạo/xóa album, upload ảnh (presigned POST được ký bằng credentials của app), ghi `access.yaml` và xóa ảnh.
+
+### Lifecycle rule cho multipart upload dở dang
+
+Upload file lớn bị ngắt giữa chừng có thể để lại các phần dở dang vẫn tính phí. Dọn tự động:
+
+1. S3 console > bucket > **Management** > **Create lifecycle rule**.
+2. Đặt tên rule, phạm vi **Apply to all objects in the bucket**.
+3. Tick **Delete expired object delete markers or incomplete multipart uploads**, rồi chọn **Delete incomplete multipart uploads** sau **7** ngày.
+4. Lưu rule.
+
+### Chi phí lưu trữ
+
+`GLACIER_IR` (Glacier Instant Retrieval) rẻ khoảng 1/5 so với STANDARD cho dung lượng lưu. Đổi lại có phí truy xuất theo GB mỗi khi tải ảnh gốc, và thời gian lưu tối thiểu 90 ngày (xóa sớm vẫn bị tính đủ 90 ngày). Vì xem ảnh dùng bản 2560px (STANDARD, nhỏ), chỉ khi bấm tải xuống mới phát sinh phí truy xuất.
 
 ### CORS của bucket
 
@@ -85,6 +101,7 @@ Admin (email trong `admins:` của `access.yaml`, hoặc `ADMIN_EMAILS` khi file
 - Tạo album mới (tối đa 100 ký tự).
 - Thêm/xóa người xem cho từng album.
 - Tải ảnh lên (kéo thả hoặc chọn file; tối đa 30 MB mỗi ảnh, tải 3 ảnh song song, không ghi đè ảnh trùng tên).
+- Xử lý ảnh: ảnh tải lên từ web được xử lý nền (tạo bản xem 2560px và thumbnail, sau đó chuyển ảnh gốc sang `GLACIER_IR`). Nếu còn ảnh chưa xử lý, trang album hiện "N ảnh chưa xử lý" kèm nút **Xử lý ngay** để chạy lại.
 - Xóa từng ảnh, hoặc xóa cả album (phải gõ lại tên album để xác nhận).
 
 Danh sách `admins:` vẫn chỉ sửa trực tiếp trong file trên S3, không sửa được trên web. Mọi thao tác ghi cần `PUBLIC_ORIGIN`. Nếu `access.yaml` đang lỗi cú pháp, trang quản lý hiện cảnh báo và chặn mọi thao tác ghi cho tới khi bạn sửa file.
@@ -95,6 +112,24 @@ Hạn chế đã biết:
 
 - Thumbnail/ảnh bìa của ảnh đã xóa có thể vẫn hiện trong trình duyệt đã cache tới 7 ngày (kể cả sau khi thu hồi quyền người xem).
 - Nếu đang tải ảnh lên đúng lúc album bị xóa, album có thể bị tạo lại (không có người xem nào).
+
+## Đưa nhiều ảnh lên (import từ máy)
+
+Với số lượng lớn (hàng chục GB) nên import bằng CLI trên máy thay vì kéo thả trên web. Script tạo bản xem 2560px và thumbnail ngay trên máy, rồi đẩy ảnh gốc thẳng vào `GLACIER_IR`.
+
+1. Tạo file `.env` (không commit) với các biến `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_BUCKET`, và tùy chọn `S3_ROOT_PREFIX`. Không cần biến Cloudflare.
+2. Chạy:
+
+   ```bash
+   node --env-file=.env --import tsx scripts/import.ts <thư-mục> <album>
+   # hoặc: npm run import -- <thư-mục> <album>   (npm run không tự đọc .env, phải export biến trước)
+   ```
+
+- Chỉ lấy `.jpg`/`.jpeg` nằm trực tiếp trong thư mục, không đệ quy vào thư mục con.
+- Mỗi file một dòng log, kể cả file đã có sẵn ("up to date").
+- Chạy lại an toàn: ảnh gốc được ghi với `If-None-Match: *` nên không bao giờ bị ghi đè. Trùng tên và cùng dung lượng thì coi là đã có (nếu đang ở STANDARD thì được chuyển sang `GLACIER_IR` tại chỗ); trùng tên nhưng khác dung lượng là xung đột, bị báo lại và bỏ qua, không ghi đè.
+- Mã thoát: `2` khi sai cách dùng, tên album không hợp lệ hoặc lỗi thiết lập; `1` khi có xung đột hoặc file lỗi; `0` khi mọi thứ ổn.
+- Thời gian: khoảng 6 giờ cho 50 GB với đường truyền upload 20 Mbps.
 
 ## `access.yaml`
 

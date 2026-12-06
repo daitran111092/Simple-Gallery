@@ -59,7 +59,7 @@ Chủ gallery chọn **A** sau khi xem ước tính chi phí.
 
 ### Phân tích một ảnh
 
-1. Lấy thumbnail qua `Thumbnailer.getOrCreate` (480px WebP có sẵn; tạo nếu chưa có) — rẻ hơn gửi ảnh gốc.
+1. Lấy thumbnail qua `Thumbnailer.getOrCreate` (480px WebP có sẵn; tạo nếu chưa có) — rẻ hơn gửi ảnh gốc. Không bao giờ đọc ảnh gốc (đang ở Glacier IR, đọc tốn phí); buổi chạy thử có thể so thêm ảnh xem 2560px thu nhỏ còn ~1024px nếu thumbnail thiếu chi tiết. Lệnh import trên laptop có thể chạy luôn bước phân tích từ file trên ổ cứng.
 2. Gọi Claude (Messages API, `@anthropic-ai/sdk`) với ảnh + tên album + tên file làm gợi ý; yêu cầu **structured output** `{ caption: string, tags: string[] }`, tiếng Việt, mô tả cụ thể những thứ người ta hay tìm (người/số người/độ tuổi, hoạt động, địa điểm, thời điểm trong ngày, sự kiện, đồ vật nổi bật, màu sắc chủ đạo).
 3. Gọi Voyage `POST /v1/embeddings`, model `voyage-4`, `input_type: "document"`, cho chuỗi `caption + tags`.
 4. Ghi vào chỉ mục.
@@ -69,7 +69,7 @@ Mô hình Claude cấu hình bằng biến môi trường; mặc định chọn 
 ### Khi nào phân tích
 
 - **Backfill**: lệnh `npm run ai-index [album]` (giống `npm run thumbs`, chạy được với `railway run`), song song có giới hạn, in tiến độ từng album, ghi chỉ mục theo đợt (không đợi hết 3000 ảnh mới ghi) để dừng giữa chừng không mất công.
-- **Sau upload**: `public/admin.js`, khi các file đã lên S3 thành công, gọi `POST /admin/api/albums/:album/analyze` với danh sách tên file. Server xếp vào hàng đợi trong process (giới hạn song song) và trả về ngay; chạy nền.
+- **Sau upload**: dùng chung endpoint `POST /admin/api/albums/:album/process` và hàng đợi do thiết kế `2026-12-06-preview-archive-design.md` (làm trước) tạo ra — thêm bước phân tích AI vào cuối mỗi ảnh khi có đủ API key. Không có endpoint/hàng đợi riêng.
 - **Bù chỗ sót**: trang admin hiện "N ảnh chưa phân tích" và nút "Phân tích ngay" (gọi cùng hàng đợi cho mọi ảnh chưa có trong chỉ mục). Hàng đợi mất khi server restart — nút này là cách hồi phục.
 - **Xóa**: xóa ảnh/xóa album trong admin thì gỡ các mục tương ứng khỏi chỉ mục.
 

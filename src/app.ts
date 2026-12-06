@@ -111,7 +111,14 @@ export function createApp(deps: Deps): Hono<Env> {
   const sendView = async (c: Context<Env>) => {
     const { album, file } = c.req.param();
     if (!(await guard(c.var.email, album, file))) return notFound(c);
-    const hasView = isJpeg(file) && (await processor.ensureView(album, file));
+    let hasView = false;
+    if (isJpeg(file)) {
+      try {
+        hasView = await processor.ensureView(album, file);
+      } catch (err) {
+        console.error(`ensureView failed for ${album}/${file}`, err);
+      }
+    }
     const key = hasView ? viewKey(cfg, album, file) : originalKey(cfg, album, file);
     return c.redirect(await storage.presignGet(key), 302);
   };

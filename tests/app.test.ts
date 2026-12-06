@@ -184,12 +184,13 @@ describe('guard', () => {
     '/photo/al/missing.jpg',
     '/cover/empty',
   ])('%s → 404', async (url) => {
-    const { deps, listImages, getOrCreate, presignGet } = makeDeps();
+    const { deps, listImages, getOrCreate, presignGet, ensureView } = makeDeps();
     const app = createApp(deps);
     const res = await app.request(url, alice);
     expect(res.status).toBe(404);
     expect(await res.text()).toContain('<html');
     expect(presignGet).not.toHaveBeenCalled();
+    expect(ensureView).not.toHaveBeenCalled();
     expect(getOrCreate).not.toHaveBeenCalled();
     for (const [album] of listImages.mock.calls) expect(Object.keys(images)).toContain(album);
   });
@@ -230,6 +231,17 @@ describe('photo and thumb', () => {
     const res = await createApp(deps).request('/view/al/a.jpg', alice);
     expect(res.status).toBe(302);
     expect(presignGet).toHaveBeenCalledWith('al/a.jpg');
+  });
+
+  it('falls back to the original when ensureView rejects', async () => {
+    const { deps, presignGet, ensureView } = makeDeps();
+    ensureView.mockRejectedValueOnce(new Error('s3 down'));
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const res = await createApp(deps).request('/view/al/a.jpg', alice);
+    expect(res.status).toBe(302);
+    expect(presignGet).toHaveBeenCalledWith('al/a.jpg');
+    expect(spy).toHaveBeenCalled();
+    vi.restoreAllMocks();
   });
 
   it('serves non-JPG originals directly without ensureView', async () => {

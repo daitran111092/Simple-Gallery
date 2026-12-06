@@ -59,6 +59,7 @@ const app = createApp({
   storage,
   policies: { get: async () => policy },
   thumbnailer: { getOrCreate: async (a, f) => thumbs.get(`${a}/${f}`) ?? null },
+  processor: { ensureView: async () => false },
   verify: async () => email,
   admin: {
     storage,

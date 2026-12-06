@@ -26,7 +26,7 @@ const images: Record<string, string[]> = {
   [XSS]: [],
 };
 
-function makeDeps(overrides: { thumb?: Buffer | null } = {}) {
+function makeDeps(overrides: { thumb?: Buffer | null; view?: boolean } = {}) {
   const policy: Policy = {
     admins: new Set(),
     users: new Map([['alice@x.com', new Set(['al', 'empty', WEIRD, XSS])]]),
@@ -35,7 +35,8 @@ function makeDeps(overrides: { thumb?: Buffer | null } = {}) {
   const getOrCreate = vi.fn(async (_album: string, _file: string) =>
     overrides.thumb === undefined ? Buffer.from('WEBP') : overrides.thumb,
   );
-  const presignGet = vi.fn(async (key: string) => `https://s3.example/${encodeURIComponent(key)}?sig=1`);
+  const ensureView = vi.fn(async (_album: string, _file: string) => overrides.view ?? true);
+  const presignGet = vi.fn(async (key: string, _expiresIn?: number, _downloadName?: string) => `https://s3.example/${encodeURIComponent(key)}?sig=1`);
   const deps: Deps = {
     cfg,
     storage: {
@@ -45,6 +46,7 @@ function makeDeps(overrides: { thumb?: Buffer | null } = {}) {
     },
     policies: { get: async () => policy },
     thumbnailer: { getOrCreate },
+    processor: { ensureView },
     verify: async (token) => {
       if (token === 't-alice') return 'alice@x.com';
       if (token === 't-stranger') return 'stranger@x.com';
@@ -66,7 +68,7 @@ function makeDeps(overrides: { thumb?: Buffer | null } = {}) {
       editor: { update: async () => 'ok' },
     },
   };
-  return { deps, listImages, getOrCreate, presignGet };
+  return { deps, listImages, getOrCreate, presignGet, ensureView };
 }
 
 const as = (token: string) => ({ headers: { 'Cf-Access-Jwt-Assertion': token } });
@@ -132,10 +134,12 @@ describe('album page', () => {
     expect(res.status).toBe(200);
     const body = await res.text();
     const thumbSrc = `/thumb/${enc(WEIRD, WEIRD_FILE)}`;
-    const photoHref = `/photo/${enc(WEIRD, WEIRD_FILE)}`;
+    const photoHref = `/view/${enc(WEIRD, WEIRD_FILE)}`;
+    const dlHref = `/download/${enc(WEIRD, WEIRD_FILE)}`;
     expect(body).toContain(`src="${thumbSrc}"`);
     expect(body).toContain(`href="${photoHref}"`);
     expect(body).toContain(`data-full="${photoHref}"`);
+    expect(body).toContain(`data-download="${dlHref}"`);
     expect(body).toContain('loading="lazy"');
     expect(body).toContain('/static/style.css');
     expect(body).toContain('/static/gallery.js');
@@ -167,6 +171,10 @@ describe('guard', () => {
     '/a/_config',
     '/thumb/_thumbs/x.jpg.webp',
     '/photo/..%2F_config/access.yaml',
+    '/view/secret/s.jpg',
+    '/download/secret/s.jpg',
+    '/view/al/missing.jpg',
+    '/download/al/missing.jpg',
     '/a/secret',
     '/thumb/secret/s.jpg',
     '/photo/secret/s.jpg',
@@ -207,13 +215,53 @@ describe('guard', () => {
 });
 
 describe('photo and thumb', () => {
-  it('redirects /photo to the presigned original', async () => {
-    const { deps, presignGet } = makeDeps();
+  it('redirects /view to the presigned 2560px view', async () => {
+    const { deps, presignGet, ensureView } = makeDeps();
     const app = createApp(deps);
-    const res = await app.request('/photo/al/a.jpg', alice);
+    const res = await app.request('/view/al/a.jpg', alice);
+    expect(res.status).toBe(302);
+    expect(ensureView).toHaveBeenCalledWith('al', 'a.jpg');
+    expect(presignGet).toHaveBeenCalledWith('_views/al/a.jpg');
+    expect(res.headers.get('location')).toBe(await presignGet.mock.results[0]!.value);
+  });
+
+  it('falls back to the original when no view can be made', async () => {
+    const { deps, presignGet } = makeDeps({ view: false });
+    const res = await createApp(deps).request('/view/al/a.jpg', alice);
     expect(res.status).toBe(302);
     expect(presignGet).toHaveBeenCalledWith('al/a.jpg');
-    expect(res.headers.get('location')).toBe(await presignGet.mock.results[0]!.value);
+  });
+
+  it('serves non-JPG originals directly without ensureView', async () => {
+    const { deps, presignGet, ensureView } = makeDeps();
+    const res = await createApp(deps).request('/view/al/b.png', alice);
+    expect(res.status).toBe(302);
+    expect(presignGet).toHaveBeenCalledWith('al/b.png');
+    expect(ensureView).not.toHaveBeenCalled();
+  });
+
+  it('treats /photo exactly like /view', async () => {
+    const app = createApp(makeDeps().deps);
+    const v = await app.request('/view/al/a.jpg', alice);
+    const p = await app.request('/photo/al/a.jpg', alice);
+    expect(p.status).toBe(302);
+    expect(p.headers.get('location')).toBe(v.headers.get('location'));
+  });
+
+  it('redirects /download to the presigned original with a download name', async () => {
+    const { deps, presignGet } = makeDeps();
+    const res = await createApp(deps).request('/download/al/a.jpg', alice);
+    expect(res.status).toBe(302);
+    expect(presignGet).toHaveBeenCalledWith('al/a.jpg', 600, 'a.jpg');
+  });
+
+  it('builds keys from decoded names for /view and /download', async () => {
+    const { deps, presignGet } = makeDeps();
+    const app = createApp(deps);
+    expect((await app.request(`/view/${enc(WEIRD, WEIRD_FILE)}`, alice)).status).toBe(302);
+    expect(presignGet).toHaveBeenLastCalledWith(`_views/${WEIRD}/${WEIRD_FILE}`);
+    expect((await app.request(`/download/${enc(WEIRD, WEIRD_FILE)}`, alice)).status).toBe(302);
+    expect(presignGet).toHaveBeenLastCalledWith(`${WEIRD}/${WEIRD_FILE}`, 600, WEIRD_FILE);
   });
 
   it('serves thumbnails as webp with cache header', async () => {

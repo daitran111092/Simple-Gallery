@@ -33,9 +33,8 @@
   count.setAttribute('aria-live', 'polite');
   var open = document.createElement('a');
   open.className = 'lb-open';
-  open.target = '_blank';
-  open.rel = 'noopener';
-  open.textContent = 'Mở ảnh gốc';
+  open.setAttribute('download', '');
+  open.textContent = 'Tải ảnh gốc';
   box.append(img, prev, next, close, count, open);
   document.body.appendChild(box);
 
@@ -47,7 +46,7 @@
     var url = it.getAttribute('data-full');
     img.src = url;
     img.alt = (it.querySelector('img') || {}).alt || '';
-    open.href = url;
+    open.href = it.getAttribute('data-download');
     count.textContent = (index + 1) + ' / ' + items.length;
     if (items.length > 1) {
       var pre = new Image();

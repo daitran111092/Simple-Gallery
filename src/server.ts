@@ -5,6 +5,7 @@ import { Storage } from './storage.js';
 import { PolicyStore } from './access.js';
 import { PolicyEditor } from './policy-editor.js';
 import { Thumbnailer } from './thumbs.js';
+import { Processor } from './processor.js';
 import { createVerifier } from './auth.js';
 import { accessKey } from './keys.js';
 import { createApp } from './app.js';
@@ -19,6 +20,7 @@ const policyEditor = new PolicyEditor(
   cfg.adminEmails,
 );
 const thumbnailer = new Thumbnailer(storage, cfg);
+const processor = new Processor(storage, cfg);
 const verify = createVerifier({ teamDomain: cfg.cfTeamDomain, aud: cfg.cfAccessAud });
 
 const app = createApp({
@@ -26,6 +28,7 @@ const app = createApp({
   storage,
   policies,
   thumbnailer,
+  processor,
   verify,
   admin: { storage, policies, editor: policyEditor },
 });

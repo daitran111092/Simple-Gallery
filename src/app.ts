@@ -2,10 +2,12 @@ import { Hono, type Context } from 'hono';
 import { serveStatic } from '@hono/node-server/serve-static';
 import type { Config } from './config.js';
 import type { Storage } from './storage.js';
+import type { Processor } from './processor.js';
 import type { Policy } from './access.js';
 import { allowedAlbums, canView, isAdmin } from './access.js';
 import { authMiddleware, type VerifyFn } from './auth.js';
-import { isAlbumName, isSafeName, originalKey } from './keys.js';
+import { isAlbumName, isSafeName, originalKey, viewKey } from './keys.js';
+import { isJpeg } from './renditions.js';
 import { albumListPage, albumPage, notFoundPage } from './views.js';
 import { adminRoutes, type AdminDeps } from './admin/routes.js';
 
@@ -14,6 +16,7 @@ export interface Deps {
   storage: Pick<Storage, 'listAlbums' | 'listImages' | 'presignGet'>;
   policies: { get(): Promise<Policy | null> };
   thumbnailer: { getOrCreate(album: string, file: string): Promise<Buffer | null> };
+  processor: Pick<Processor, 'ensureView'>;
   verify: VerifyFn;
   admin: Omit<AdminDeps, 'cfg'>;
 }
@@ -23,7 +26,7 @@ type Env = { Variables: { email: string } };
 const NO_STORE = 'private, no-store';
 
 export function createApp(deps: Deps): Hono<Env> {
-  const { cfg, storage, policies, thumbnailer } = deps;
+  const { cfg, storage, policies, thumbnailer, processor } = deps;
   const app = new Hono<Env>();
 
   const notFound = (c: Context<Env>) => c.html(notFoundPage(), 404);
@@ -103,10 +106,23 @@ export function createApp(deps: Deps): Hono<Env> {
     return sendThumb(c, album, file);
   });
 
-  app.get('/photo/:album/:file', async (c) => {
+  // 2560px viewing copy (generated on demand); falls back to the original when
+  // there is no copy to make (non-JPG, missing or undecodable original).
+  const sendView = async (c: Context<Env>) => {
     const { album, file } = c.req.param();
     if (!(await guard(c.var.email, album, file))) return notFound(c);
-    return c.redirect(await storage.presignGet(originalKey(cfg, album, file)), 302);
+    const hasView = isJpeg(file) && (await processor.ensureView(album, file));
+    const key = hasView ? viewKey(cfg, album, file) : originalKey(cfg, album, file);
+    return c.redirect(await storage.presignGet(key), 302);
+  };
+
+  app.get('/view/:album/:file', sendView);
+  app.get('/photo/:album/:file', sendView);
+
+  app.get('/download/:album/:file', async (c) => {
+    const { album, file } = c.req.param();
+    if (!(await guard(c.var.email, album, file))) return notFound(c);
+    return c.redirect(await storage.presignGet(originalKey(cfg, album, file), 600, file), 302);
   });
 
   app.route('/admin', adminRoutes({ cfg, ...deps.admin }));

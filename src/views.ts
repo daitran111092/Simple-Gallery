@@ -61,8 +61,8 @@ ${files.length === 0
   ? html`<p class="empty">Album này chưa có ảnh.</p>`
   : html`<div class="grid">
 ${files.map((f) => {
-  const full = path('photo', album, f);
-  return html`<a class="item" href="${full}" data-full="${full}"><img loading="lazy" src="${path('thumb', album, f)}" alt="${f}"></a>
+  const full = path('view', album, f);
+  return html`<a class="item" href="${full}" data-full="${full}" data-download="${path('download', album, f)}"><img loading="lazy" src="${path('thumb', album, f)}" alt="${f}"></a>
 `;
 })}</div>`}`;
   return layout(album, email, body, { admin });

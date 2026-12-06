@@ -502,3 +502,118 @@ describe('DELETE album', () => {
     expect(spies.invalidateAlbums).not.toHaveBeenCalled();
   });
 });
+
+describe('POST uploads', () => {
+  const MB = 1024 * 1024;
+  const f = (name: string, size = MB, type = 'image/jpeg') => ({ name, size, type });
+  const up = (album: string, files: unknown, token = 't-admin') =>
+    [`/admin/api/albums/${album}/uploads`, post(token, { files })] as const;
+
+  it('mixed batch: only the first valid file is presigned, others get their error', async () => {
+    const { deps, spies } = makeDeps();
+    const app = createApp(deps);
+    const res = await app.request(
+      ...up('al', [
+        f('ok.jpg'),
+        f('a.jpg'),
+        f('a.heic', MB, 'image/heic'),
+        f('big.jpg', 31457281),
+        f('../x.jpg'),
+        f('note.jpg', MB, 'text/plain'),
+        f('empty.jpg', 0),
+        f('ok.jpg'),
+        f('${filename}.jpg'),
+        f('top.jpg', 31457280),
+      ]),
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      results: [
+        { name: 'ok.jpg', ok: true, url: 'u', fields: {} },
+        { name: 'a.jpg', ok: false, error: 'Đã tồn tại' },
+        { name: 'a.heic', ok: false, error: 'Không phải ảnh được hỗ trợ' },
+        { name: 'big.jpg', ok: false, error: 'Ảnh lớn hơn 30 MB' },
+        { name: '../x.jpg', ok: false, error: 'Tên file không hợp lệ' },
+        { name: 'note.jpg', ok: false, error: 'Không phải ảnh được hỗ trợ' },
+        { name: 'empty.jpg', ok: false, error: 'File rỗng' },
+        { name: 'ok.jpg', ok: false, error: 'Đã tồn tại' },
+        { name: '${filename}.jpg', ok: false, error: 'Tên file không hợp lệ' },
+        { name: 'top.jpg', ok: true, url: 'u', fields: {} },
+      ],
+    });
+    expect(spies.presignUpload.mock.calls).toEqual([
+      ['al/ok.jpg', 'image/jpeg'],
+      ['al/top.jpg', 'image/jpeg'],
+    ]);
+    expect(spies.listImagesFresh).toHaveBeenCalledWith('al');
+  });
+
+  it('uses the fresh listing, never the cached one', async () => {
+    const { deps, spies } = makeDeps();
+    const app = createApp(deps);
+    await app.request(...up('al', [f('new.jpg')]));
+    expect(spies.listImagesFresh).toHaveBeenCalledTimes(1);
+    expect(spies.listImages).not.toHaveBeenCalled();
+  });
+
+  it('presigns the exact key for a Vietnamese file in an odd album', async () => {
+    const { deps, spies } = makeDeps();
+    const app = createApp(deps);
+    const res = await app.request(...up(WEIRD_ENC, [f('ảnh mới 50%.jpg')]));
+    expect(res.status).toBe(200);
+    expect(spies.presignUpload).toHaveBeenCalledWith(`${WEIRD}/ảnh mới 50%.jpg`, 'image/jpeg');
+  });
+
+  it.each([
+    ['not an array', 'x'],
+    ['empty', []],
+    ['51 files', Array.from({ length: 51 }, (_, i) => f(`${i}.jpg`))],
+    ['non-object item', ['a.jpg']],
+    ['non-string name', [{ name: 1, size: 1, type: 'image/jpeg' }]],
+    ['non-number size', [{ name: 'a.jpg', size: '1', type: 'image/jpeg' }]],
+    ['non-finite size', [{ name: 'a.jpg', size: null, type: 'image/jpeg' }]],
+    ['non-string type', [{ name: 'a.jpg', size: 1, type: 5 }]],
+  ])('%s → 400, nothing presigned', async (_n, files) => {
+    const { deps, spies } = makeDeps();
+    const app = createApp(deps);
+    const res = await app.request(...up('al', files));
+    expect(res.status).toBe(400);
+    expectNoWrites(spies);
+  });
+
+  it('unknown album → 404; non-admin → 404', async () => {
+    const { deps, spies } = makeDeps();
+    const app = createApp(deps);
+    expect((await app.request(...up('nope', [f('a.jpg')]))).status).toBe(404);
+    expect((await app.request(...up('al', [f('n.jpg')], 't-alice'))).status).toBe(404);
+    expectNoWrites(spies);
+  });
+
+  it('CSRF failure → 403', async () => {
+    const { deps, spies } = makeDeps();
+    const app = createApp(deps);
+    const res = await app.request('/admin/api/albums/al/uploads', post('t-admin', { files: [f('n.jpg')] }, { Origin: 'https://evil.example' }));
+    expect(res.status).toBe(403);
+    expectNoWrites(spies);
+  });
+
+  it('invalid policy → 409', async () => {
+    const { deps, spies } = makeDeps({ read: 'invalid' });
+    const app = createApp(deps);
+    const res = await app.request(...up('al', [f('n.jpg')]));
+    expect(res.status).toBe(409);
+    expectNoWrites(spies);
+  });
+});
+
+describe('POST refresh', () => {
+  it('invalidates the album listing and the album list', async () => {
+    const { deps, spies } = makeDeps();
+    const app = createApp(deps);
+    const res = await app.request('/admin/api/albums/al/refresh', post('t-admin', {}));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({});
+    expect(spies.invalidateImages).toHaveBeenCalledWith('al');
+    expect(spies.invalidateAlbums).toHaveBeenCalledTimes(1);
+  });
+});

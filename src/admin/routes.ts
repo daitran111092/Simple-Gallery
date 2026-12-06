@@ -11,7 +11,7 @@ import {
   type PolicyRead,
 } from '../access.js';
 import type { EditResult } from '../policy-editor.js';
-import { albumPrefix, isAlbumName, originalKey, thumbKey } from '../keys.js';
+import { albumPrefix, isAlbumName, isImageFile, isSafeName, originalKey, thumbKey } from '../keys.js';
 import { notFoundPage } from '../views.js';
 import { adminAlbumPage, adminListPage } from './views.js';
 
@@ -39,6 +39,8 @@ const INVALID_POLICY = 'access.yaml đang lỗi — sửa file trên S3 trước
 const NO_ORIGIN = 'Chưa cấu hình PUBLIC_ORIGIN — không thể chỉnh sửa';
 const MAX_ALBUM_NAME = 100;
 const CONFLICT = 'Dữ liệu vừa thay đổi, tải lại trang';
+const MAX_UPLOAD_BYTES = 31457280;
+const MAX_UPLOAD_FILES = 50;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function adminRoutes(deps: AdminDeps): Hono<Env> {
@@ -201,6 +203,58 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     await storage.deletePrefix(`${cfg.rootPrefix}_thumbs/${album}/`);
     storage.invalidateAlbums();
     storage.invalidateImages(album);
+    return c.json({});
+  });
+
+  type UploadResult =
+    | { name: string; ok: true; url: string; fields: Record<string, string> }
+    | { name: string; ok: false; error: string };
+
+  app.post('/api/albums/:album/uploads', async (c) => {
+    const blocked = await writeGate(c);
+    if (blocked) return blocked;
+    const album = c.req.param('album');
+    if (!(await adminAlbum(album))) return albumNotFound(c);
+    const body: unknown = await c.req.json().catch(() => null);
+    const files = (body as { files?: unknown } | null)?.files;
+    if (!Array.isArray(files) || files.length === 0 || files.length > MAX_UPLOAD_FILES) {
+      return c.json({ error: 'Danh sách file không hợp lệ' }, 400);
+    }
+    const wellFormed = files.every(
+      (f): f is { name: string; size: number; type: string } =>
+        typeof f === 'object' &&
+        f !== null &&
+        typeof (f as { name?: unknown }).name === 'string' &&
+        typeof (f as { type?: unknown }).type === 'string' &&
+        Number.isFinite((f as { size?: unknown }).size),
+    );
+    if (!wellFormed) return c.json({ error: 'Danh sách file không hợp lệ' }, 400);
+    const items = files as { name: string; size: number; type: string }[];
+
+    const taken = new Set(await storage.listImagesFresh(album));
+    const results: UploadResult[] = [];
+    for (const { name, size, type } of items) {
+      const fail = (error: string) => results.push({ name, ok: false, error });
+      // S3 presigned POST treats ${...} in the key as a substitution variable.
+      if (!isSafeName(name) || name.includes('${')) fail('Tên file không hợp lệ');
+      else if (!isImageFile(name) || !type.startsWith('image/')) fail('Không phải ảnh được hỗ trợ');
+      else if (size <= 0) fail('File rỗng');
+      else if (size > MAX_UPLOAD_BYTES) fail('Ảnh lớn hơn 30 MB');
+      else if (taken.has(name)) fail('Đã tồn tại');
+      else {
+        taken.add(name);
+        const { url, fields } = await storage.presignUpload(originalKey(cfg, album, name), type);
+        results.push({ name, ok: true, url, fields });
+      }
+    }
+    return c.json({ results });
+  });
+
+  app.post('/api/albums/:album/refresh', async (c) => {
+    const album = c.req.param('album');
+    if (!(await adminAlbum(album))) return albumNotFound(c);
+    storage.invalidateImages(album);
+    storage.invalidateAlbums();
     return c.json({});
   });
 

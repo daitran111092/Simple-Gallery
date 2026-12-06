@@ -5,6 +5,7 @@ import {
   ListObjectsV2Command,
   GetObjectCommand,
   PutObjectCommand,
+  DeleteObjectsCommand,
   NoSuchKey,
 } from '@aws-sdk/client-s3';
 import { Storage } from '../src/storage.js';
@@ -133,5 +134,91 @@ describe('Storage', () => {
     expect(url).toContain('my-bucket');
     expect(url).toContain('al/a%20b.jpg');
     expect(url).toContain('X-Amz-Expires=600');
+  });
+});
+
+describe('Storage admin methods', () => {
+  const st = () => new Storage(s3, cfg);
+
+  it('invalidateImages forces a re-list; listImagesFresh always lists', async () => {
+    mock.on(ListObjectsV2Command).resolves({ Contents: [{ Key: 'al/a.jpg' }] });
+    const storage = st();
+    await storage.listImages('al');
+    await storage.listImages('al');
+    expect(mock.commandCalls(ListObjectsV2Command)).toHaveLength(1);
+    storage.invalidateImages('al');
+    await storage.listImages('al');
+    expect(mock.commandCalls(ListObjectsV2Command)).toHaveLength(2);
+    expect(await storage.listImagesFresh('al')).toEqual(['a.jpg']);
+    expect(mock.commandCalls(ListObjectsV2Command)).toHaveLength(3);
+  });
+
+  it('invalidateAlbums forces a re-list', async () => {
+    mock.on(ListObjectsV2Command).resolves({ CommonPrefixes: [{ Prefix: 'al/' }] });
+    const storage = st();
+    await storage.listAlbums();
+    storage.invalidateAlbums();
+    await storage.listAlbums();
+    expect(mock.commandCalls(ListObjectsV2Command)).toHaveLength(2);
+  });
+
+  it('readTextWithEtag returns text and etag, null on NoSuchKey', async () => {
+    mock.on(GetObjectCommand).resolvesOnce({
+      Body: { transformToString: async () => 'hi', transformToByteArray: async () => new Uint8Array() } as never,
+      ETag: '"abc"',
+    });
+    expect(await st().readTextWithEtag('k')).toEqual({ text: 'hi', etag: '"abc"' });
+    mock.on(GetObjectCommand).rejects(new NoSuchKey({ message: 'x', $metadata: {} }));
+    expect(await st().readTextWithEtag('k')).toBeNull();
+  });
+
+  it('putConditional sends conditions and maps conflicts', async () => {
+    mock.on(PutObjectCommand).resolves({});
+    expect(await st().putConditional('k', 'b', 'text/yaml', { ifMatch: '"abc"' })).toBe('ok');
+    expect(mock.commandCalls(PutObjectCommand)[0]!.args[0].input.IfMatch).toBe('"abc"');
+    await st().putConditional('k', 'b', 'text/yaml', { ifNoneMatch: '*' });
+    expect(mock.commandCalls(PutObjectCommand)[1]!.args[0].input.IfNoneMatch).toBe('*');
+    for (const code of [412, 409]) {
+      mock.on(PutObjectCommand).rejects(Object.assign(new Error('x'), { $metadata: { httpStatusCode: code } }));
+      expect(await st().putConditional('k', 'b', 't', { ifMatch: 'e' })).toBe('conflict');
+    }
+    mock.on(PutObjectCommand).rejects(Object.assign(new Error('x'), { $metadata: { httpStatusCode: 500 } }));
+    await expect(st().putConditional('k', 'b', 't', { ifMatch: 'e' })).rejects.toThrow();
+  });
+
+  it('createAlbumMarker puts an empty object at the album prefix', async () => {
+    mock.on(PutObjectCommand).resolves({});
+    await new Storage(s3, { ...cfg, rootPrefix: 'p/' }).createAlbumMarker('Đà Lạt #1');
+    const input = mock.commandCalls(PutObjectCommand)[0]!.args[0].input;
+    expect(input.Key).toBe('p/Đà Lạt #1/');
+    expect(input.Body).toBe('');
+  });
+
+  it('deletePrefix lists without delimiter and deletes in batches of 1000', async () => {
+    const keys = Array.from({ length: 2500 }, (_, i) => ({ Key: `p/al/${i}.jpg` }));
+    mock
+      .on(ListObjectsV2Command)
+      .resolvesOnce({ Contents: keys.slice(0, 1000), IsTruncated: true, NextContinuationToken: 'a' })
+      .resolvesOnce({ Contents: keys.slice(1000, 2000), IsTruncated: true, NextContinuationToken: 'b' })
+      .resolvesOnce({ Contents: keys.slice(2000) });
+    mock.on(DeleteObjectsCommand).resolves({});
+    expect(await st().deletePrefix('p/al/')).toBe(2500);
+    for (const c of mock.commandCalls(ListObjectsV2Command)) expect(c.args[0].input.Delimiter).toBeUndefined();
+    const sizes = mock.commandCalls(DeleteObjectsCommand).map((c) => c.args[0].input.Delete!.Objects!.length);
+    expect(sizes).toEqual([1000, 1000, 500]);
+  });
+
+  it('deleteKeys throws when the response lists Errors', async () => {
+    mock.on(DeleteObjectsCommand).resolves({ Errors: [{ Key: 'x' }] });
+    await expect(st().deleteKeys(['x'])).rejects.toThrow();
+  });
+
+  it('presignUpload returns a POST policy with size and type conditions', async () => {
+    const r = await st().presignUpload('p/al/a.jpg', 'image/jpeg');
+    expect(r.url).toContain('my-bucket');
+    expect(r.fields.key).toBe('p/al/a.jpg');
+    expect(r.fields['Content-Type']).toBe('image/jpeg');
+    const policy = JSON.parse(Buffer.from(r.fields.Policy!, 'base64').toString('utf8'));
+    expect(policy.conditions).toContainEqual(['content-length-range', 1, 31457280]);
   });
 });

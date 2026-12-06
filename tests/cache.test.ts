@@ -29,6 +29,26 @@ describe('memo', () => {
   });
 });
 
+describe('invalidate', () => {
+  it('memo refetches after invalidate', async () => {
+    const fn = vi.fn(async () => 1);
+    const m = memo(1000, fn);
+    await m(); m.invalidate(); await m();
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+  it('memoBy invalidates one key or all', async () => {
+    const fn = vi.fn(async (k: string) => k);
+    const m = memoBy(1000, fn);
+    await m('a'); await m('b');
+    m.invalidate('a');
+    await m('a'); await m('b');
+    expect(fn).toHaveBeenCalledTimes(3);
+    m.invalidate();
+    await m('a'); await m('b');
+    expect(fn).toHaveBeenCalledTimes(5);
+  });
+});
+
 describe('memoBy', () => {
   it('caches per key', async () => {
     const fn = vi.fn(async (k: string) => k + '!');

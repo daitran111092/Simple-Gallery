@@ -7,6 +7,7 @@ export interface Config {
   cfAccessAud: string;
   adminEmails: string[];
   devUserEmail?: string;
+  publicOrigin?: string;
   port: number;
 }
 
@@ -32,6 +33,9 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   const port = env.PORT?.trim() ? Number(env.PORT) : 3000;
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('PORT is invalid');
 
+  const publicOrigin =
+    (env.PUBLIC_ORIGIN?.trim() ?? '').replace(/\/+$/, '') || (devUserEmail ? `http://localhost:${port}` : undefined);
+
   return {
     awsRegion: env.AWS_REGION?.trim() || 'us-east-1',
     bucket,
@@ -44,6 +48,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
       .map((e) => e.trim().toLowerCase())
       .filter(Boolean),
     devUserEmail,
+    publicOrigin,
     port,
   };
 }

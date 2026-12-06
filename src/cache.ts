@@ -1,6 +1,9 @@
-export function memoBy<T>(ttlMs: number, fn: (k: string) => Promise<T>): (k: string) => Promise<T> {
+export function memoBy<T>(
+  ttlMs: number,
+  fn: (k: string) => Promise<T>,
+): ((k: string) => Promise<T>) & { invalidate(k?: string): void } {
   const store = new Map<string, { at: number; p: Promise<T> }>();
-  return (k) => {
+  const get = (k: string): Promise<T> => {
     const hit = store.get(k);
     if (hit && Date.now() - hit.at < ttlMs) return hit.p;
     const p = fn(k);
@@ -11,9 +14,15 @@ export function memoBy<T>(ttlMs: number, fn: (k: string) => Promise<T>): (k: str
     });
     return p;
   };
+  return Object.assign(get, {
+    invalidate(k?: string): void {
+      if (k === undefined) store.clear();
+      else store.delete(k);
+    },
+  });
 }
 
-export function memo<T>(ttlMs: number, fn: () => Promise<T>): () => Promise<T> {
+export function memo<T>(ttlMs: number, fn: () => Promise<T>): (() => Promise<T>) & { invalidate(): void } {
   const m = memoBy(ttlMs, () => fn());
-  return () => m('');
+  return Object.assign(() => m(''), { invalidate: () => m.invalidate('') });
 }

@@ -53,4 +53,11 @@ describe('loadConfig', () => {
   it('throws when S3_BUCKET missing', () => {
     expect(() => loadConfig({ CF_TEAM_DOMAIN: 't', CF_ACCESS_AUD: 'a' })).toThrow();
   });
+  it('normalizes PUBLIC_ORIGIN', () => {
+    expect(loadConfig({ ...base, PUBLIC_ORIGIN: ' https://g.example.com/ ' }).publicOrigin).toBe('https://g.example.com');
+  });
+  it('defaults publicOrigin to localhost with dev user, else undefined', () => {
+    expect(loadConfig({ S3_BUCKET: 'b', DEV_USER_EMAIL: 'a@x.com', PORT: '4000' }).publicOrigin).toBe('http://localhost:4000');
+    expect(loadConfig(base).publicOrigin).toBeUndefined();
+  });
 });

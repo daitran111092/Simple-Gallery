@@ -52,6 +52,11 @@ describe('parsePolicy', () => {
     expect(() => parsePolicy('a: [')).toThrow();
     expect(() => parsePolicy('- x')).toThrow();
   });
+  it('rejects non-integer numeric album names (YAML 2025.10 would become "2025.1")', () => {
+    expect(() => parsePolicy('users:\n  a@x.com: [2025.10]')).toThrow();
+    expect(() => parsePolicy('users:\n  a@x.com: [1.5]')).toThrow();
+  });
+
   it('accepts numeric album names as strings', () => {
     const p = parsePolicy('users:\n  a@x.com: [2025, dalat, "2024"]');
     expect([...p.users.get('a@x.com')!]).toEqual(['2025', 'dalat', '2024']);

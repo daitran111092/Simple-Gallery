@@ -9,13 +9,13 @@ export interface Policy {
 const isStringArray = (v: unknown): v is string[] =>
   Array.isArray(v) && v.every((x) => typeof x === 'string');
 
-/** Album lists may contain unquoted numeric names (YAML `2025` parses as a number). */
+/** Album lists may contain unquoted integer names (YAML `2025` parses as a number). Non-integers are rejected: `2025.10` would silently become "2025.1". */
 function albumList(v: unknown): string[] | null {
   if (!Array.isArray(v)) return null;
   const out: string[] = [];
   for (const x of v) {
     if (typeof x === 'string') out.push(x);
-    else if (typeof x === 'number' && Number.isFinite(x)) out.push(String(x));
+    else if (typeof x === 'number' && Number.isSafeInteger(x)) out.push(String(x));
     else return null;
   }
   return out;

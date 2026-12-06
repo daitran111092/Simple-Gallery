@@ -75,11 +75,11 @@ users:
 - Tên album đúng như tên thư mục trên S3.
 - Email không có trong file: đăng nhập được nhưng thấy trang "không có album".
 - File thiếu hoặc YAML sai: chỉ `ADMIN_EMAILS` được vào (không bao giờ mở toàn bộ).
-- Tên album toàn số như `2025` viết không cần dấu nháy cũng được (app tự đổi số thành chuỗi); đặt trong nháy (`"2025"`) vẫn đúng. Riêng tên có số 0 ở đầu (ví dụ `007`) **phải** đặt trong nháy, vì YAML đọc thành số và mất số 0:
+- Tên album toàn số như `2025` viết không cần dấu nháy cũng được (app tự đổi số thành chuỗi); đặt trong nháy (`"2025"`) vẫn đúng. Riêng tên có số 0 ở đầu (ví dụ `007`) **phải** đặt trong nháy, vì YAML đọc thành số và mất số 0. Tên dạng số thập phân (ví dụ `2025.10`) cũng **phải** đặt trong nháy; nếu không, app coi cả file là sai (chỉ `ADMIN_EMAILS` được vào) và ghi lỗi vào log:
 
 ```yaml
 users:
-  alice@gmail.com: [2025, "007", dalat-trip]
+  alice@gmail.com: [2025, "007", "2025.10", dalat-trip]
 ```
 
 ## Deploy lên Railway

@@ -548,6 +548,21 @@ describe('POST uploads', () => {
     expect(spies.listImagesFresh).toHaveBeenCalledWith('al');
   });
 
+  it('album name containing ${ → every file rejected, nothing presigned', async () => {
+    const { deps, spies, listAlbums } = makeDeps();
+    listAlbums.mockResolvedValue(['a${filename}']);
+    const app = createApp(deps);
+    const res = await app.request(...up(encodeURIComponent('a${filename}'), [f('x.jpg'), f('y.png')]));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      results: [
+        { name: 'x.jpg', ok: false, error: 'Tên file không hợp lệ' },
+        { name: 'y.png', ok: false, error: 'Tên file không hợp lệ' },
+      ],
+    });
+    expect(spies.presignUpload).not.toHaveBeenCalled();
+  });
+
   it('uses the fresh listing, never the cached one', async () => {
     const { deps, spies } = makeDeps();
     const app = createApp(deps);
@@ -615,5 +630,16 @@ describe('POST refresh', () => {
     expect(await res.json()).toEqual({});
     expect(spies.invalidateImages).toHaveBeenCalledWith('al');
     expect(spies.invalidateAlbums).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('POST create album ${ guard', () => {
+  it('rejects names containing ${ with 400', async () => {
+    const { deps, spies } = makeDeps();
+    const app = createApp(deps);
+    const res = await app.request('/admin/api/albums', post('t-admin', { name: 'x${filename}' }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'Tên album không hợp lệ' });
+    expect(spies.createAlbumMarker).not.toHaveBeenCalled();
   });
 });

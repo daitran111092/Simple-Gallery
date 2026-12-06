@@ -130,7 +130,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     if (blocked) return blocked;
     const body: unknown = await c.req.json().catch(() => null);
     const name = (body as { name?: unknown } | null)?.name;
-    if (typeof name !== 'string' || name.length > MAX_ALBUM_NAME || !isAlbumName(name)) {
+    if (typeof name !== 'string' || name.length > MAX_ALBUM_NAME || name.includes('${') || !isAlbumName(name)) {
       return c.json({ error: 'Tên album không hợp lệ' }, 400);
     }
     if (await adminAlbum(name)) return c.json({ error: 'Album đã tồn tại' }, 409);
@@ -235,8 +235,8 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     const results: UploadResult[] = [];
     for (const { name, size, type } of items) {
       const fail = (error: string) => results.push({ name, ok: false, error });
-      // S3 presigned POST treats ${...} in the key as a substitution variable.
-      if (!isSafeName(name) || name.includes('${')) fail('Tên file không hợp lệ');
+      // S3 presigned POST treats ${...} anywhere in the key as a substitution variable.
+      if (!isSafeName(name) || originalKey(cfg, album, name).includes('${')) fail('Tên file không hợp lệ');
       else if (!isImageFile(name) || !type.startsWith('image/')) fail('Không phải ảnh được hỗ trợ');
       else if (size <= 0) fail('File rỗng');
       else if (size > MAX_UPLOAD_BYTES) fail('Ảnh lớn hơn 30 MB');

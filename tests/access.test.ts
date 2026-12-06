@@ -1,5 +1,17 @@
 import { describe, it, expect, vi } from 'vitest';
-import { parsePolicy, allowedAlbums, canView, PolicyStore } from '../src/access.js';
+import {
+  parsePolicy,
+  allowedAlbums,
+  canView,
+  PolicyStore,
+  isAdmin,
+  viewersOf,
+  grantViewer,
+  revokeViewer,
+  removeAlbum,
+  serializePolicy,
+  type Policy,
+} from '../src/access.js';
 
 const YAML = `
 admins:
@@ -81,10 +93,10 @@ describe('PolicyStore', () => {
   });
   it('null when invalid', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    expect(await new PolicyStore(async () => 'users: [1]', 'k').get()).toBeNull();
+    expect(await new PolicyStore(async () => ({ text: 'users: [1]', etag: 'e' }), 'k').get()).toBeNull();
   });
   it('caches for TTL and passes key', async () => {
-    const read = vi.fn(async () => YAML);
+    const read = vi.fn(async () => ({ text: YAML, etag: 'e1' }));
     const s = new PolicyStore(read, 'my/key', 60_000);
     const a = await s.get();
     await s.get();
@@ -93,9 +105,99 @@ describe('PolicyStore', () => {
     expect(a?.admins.has('owner@gmail.com')).toBe(true);
   });
   it('rejects (uncached) when readText throws', async () => {
-    const read = vi.fn().mockRejectedValueOnce(new Error('net')).mockResolvedValue(YAML);
+    const read = vi.fn().mockRejectedValueOnce(new Error('net')).mockResolvedValue({ text: YAML, etag: 'e1' });
     const s = new PolicyStore(read, 'k');
     await expect(s.get()).rejects.toThrow('net');
     expect((await s.get())?.admins.size).toBe(1);
+  });
+  it('readForWrite: missing / invalid / ok (uncached)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(await new PolicyStore(async () => null, 'k').readForWrite()).toEqual({ state: 'missing' });
+    expect(
+      await new PolicyStore(async () => ({ text: 'a: [', etag: 'e2' }), 'k').readForWrite(),
+    ).toEqual({ state: 'invalid', etag: 'e2' });
+    const read = vi.fn(async () => ({ text: YAML, etag: 'e3' }));
+    const s = new PolicyStore(read, 'k');
+    const r = await s.readForWrite();
+    expect(r.state === 'ok' && r.etag === 'e3' && r.policy.admins.has('owner@gmail.com')).toBe(true);
+    await s.readForWrite();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+  it('invalidate makes get() re-read', async () => {
+    const read = vi.fn(async () => ({ text: YAML, etag: 'e' }));
+    const s = new PolicyStore(read, 'k');
+    await s.get();
+    s.invalidate();
+    await s.get();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+});
+
+const mk = (): Policy => ({
+  admins: new Set(['z@x.com', 'a@x.com']),
+  users: new Map([
+    ['bob@x.com', new Set(['al', 'b2'])],
+    ['amy@x.com', new Set(['al'])],
+  ]),
+});
+
+describe('policy edits', () => {
+  it('grantViewer lowercases, does not mutate', () => {
+    const p = mk();
+    const n = grantViewer(p, 'Carl@X.com', 'al');
+    expect([...n.users.get('carl@x.com')!]).toEqual(['al']);
+    expect(p.users.has('carl@x.com')).toBe(false);
+    const m = grantViewer(p, 'bob@x.com', 'new');
+    expect([...m.users.get('bob@x.com')!]).toEqual(['al', 'b2', 'new']);
+    expect(p.users.get('bob@x.com')!.has('new')).toBe(false);
+  });
+  it('revokeViewer drops emptied users, does not mutate', () => {
+    const p = mk();
+    const n = revokeViewer(p, 'AMY@x.com', 'al');
+    expect(n.users.has('amy@x.com')).toBe(false);
+    expect(p.users.has('amy@x.com')).toBe(true);
+    expect([...revokeViewer(p, 'bob@x.com', 'al').users.get('bob@x.com')!]).toEqual(['b2']);
+  });
+  it('removeAlbum strips from all and drops emptied users', () => {
+    const p = mk();
+    const n = removeAlbum(p, 'al');
+    expect(n.users.has('amy@x.com')).toBe(false);
+    expect([...n.users.get('bob@x.com')!]).toEqual(['b2']);
+    expect(p.users.get('amy@x.com')!.has('al')).toBe(true);
+  });
+  it('viewersOf sorted, excludes admins', () => {
+    expect(viewersOf(mk(), 'al')).toEqual(['amy@x.com', 'bob@x.com']);
+    expect(viewersOf(null, 'al')).toEqual([]);
+  });
+  it('isAdmin', () => {
+    expect(isAdmin(null, 'A@x.com', ['a@x.com'])).toBe(true);
+    expect(isAdmin(mk(), 'fb@x.com', ['fb@x.com'])).toBe(false);
+    expect(isAdmin(mk(), 'A@x.com', [])).toBe(true);
+  });
+});
+
+describe('serializePolicy', () => {
+  it('round-trips tricky album names; admins before users; sorted emails', () => {
+    const names = ['2025', '2025.10', 'true', 'null', 'Đà Lạt #1'];
+    const p: Policy = {
+      admins: new Set(['z@x.com', 'a@x.com']),
+      users: new Map([
+        ['b@x.com', new Set(names)],
+        ['a@x.com', new Set(['x'])],
+      ]),
+    };
+    const out = serializePolicy(p);
+    const q = parsePolicy(out);
+    expect([...q.admins].sort()).toEqual(['a@x.com', 'z@x.com']);
+    expect([...q.users.get('b@x.com')!]).toEqual(names);
+    expect([...q.users.get('a@x.com')!]).toEqual(['x']);
+    expect(out.indexOf('admins')).toBeLessThan(out.indexOf('users'));
+    expect(out.indexOf('a@x.com:')).toBeLessThan(out.indexOf('b@x.com:'));
+    expect(out.indexOf('- a@x.com')).toBeLessThan(out.indexOf('- z@x.com'));
+  });
+  it('empty policy emits both keys', () => {
+    const out = serializePolicy({ admins: new Set(), users: new Map() });
+    expect(out).toContain('admins: []');
+    expect(out).toContain('users: {}');
   });
 });

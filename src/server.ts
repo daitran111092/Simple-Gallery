@@ -3,6 +3,7 @@ import { S3Client } from '@aws-sdk/client-s3';
 import { loadConfig } from './config.js';
 import { Storage } from './storage.js';
 import { PolicyStore } from './access.js';
+import { PolicyEditor } from './policy-editor.js';
 import { Thumbnailer } from './thumbs.js';
 import { createVerifier } from './auth.js';
 import { accessKey } from './keys.js';
@@ -10,7 +11,14 @@ import { createApp } from './app.js';
 
 const cfg = loadConfig(process.env);
 const storage = new Storage(new S3Client({ region: cfg.awsRegion }), cfg);
-const policies = new PolicyStore((k) => storage.readText(k), accessKey(cfg));
+const policies = new PolicyStore((k) => storage.readTextWithEtag(k), accessKey(cfg));
+// Wired into the admin routes in a later task.
+export const policyEditor = new PolicyEditor(
+  policies,
+  (...a) => storage.putConditional(...a),
+  accessKey(cfg),
+  cfg.adminEmails,
+);
 const thumbnailer = new Thumbnailer(storage, cfg);
 const verify = createVerifier({ teamDomain: cfg.cfTeamDomain, aud: cfg.cfAccessAud });
 

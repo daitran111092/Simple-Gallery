@@ -1,4 +1,4 @@
-import { parse } from 'yaml';
+import { parse, stringify } from 'yaml';
 import { memo } from './cache.js';
 
 export interface Policy {
@@ -74,26 +74,99 @@ export function canView(
   return allowedAlbums(policy, email, [album], fallbackAdmins).length > 0;
 }
 
+export function isAdmin(policy: Policy | null, email: string, fallbackAdmins: string[]): boolean {
+  const e = email.toLowerCase();
+  if (policy === null) return fallbackAdmins.some((a) => a.toLowerCase() === e);
+  return policy.admins.has(e);
+}
+
+export function viewersOf(policy: Policy | null, album: string): string[] {
+  if (policy === null) return [];
+  return [...policy.users].filter(([, set]) => set.has(album)).map(([email]) => email).sort();
+}
+
+const clonePolicy = (p: Policy): Policy => ({
+  admins: new Set(p.admins),
+  users: new Map([...p.users].map(([e, s]) => [e, new Set(s)])),
+});
+
+export function grantViewer(p: Policy, email: string, album: string): Policy {
+  const n = clonePolicy(p);
+  const key = email.toLowerCase();
+  const set = n.users.get(key) ?? new Set<string>();
+  set.add(album);
+  n.users.set(key, set);
+  return n;
+}
+
+export function revokeViewer(p: Policy, email: string, album: string): Policy {
+  const n = clonePolicy(p);
+  const key = email.toLowerCase();
+  const set = n.users.get(key);
+  if (set) {
+    set.delete(album);
+    if (set.size === 0) n.users.delete(key);
+  }
+  return n;
+}
+
+export function removeAlbum(p: Policy, album: string): Policy {
+  const n = clonePolicy(p);
+  for (const [email, set] of n.users) {
+    set.delete(album);
+    if (set.size === 0) n.users.delete(email);
+  }
+  return n;
+}
+
+/** Emits `admins` then `users`; emails sorted, album lists in insertion order. Strings that look like numbers/bools/null are quoted by `yaml`. */
+export function serializePolicy(p: Policy): string {
+  const users: Record<string, string[]> = {};
+  for (const email of [...p.users.keys()].sort()) {
+    const albums = [...p.users.get(email)!];
+    if (albums.length > 0) users[email] = albums;
+  }
+  return stringify({ admins: [...p.admins].sort(), users });
+}
+
+export type PolicyRead =
+  | { state: 'missing' }
+  | { state: 'invalid'; etag: string }
+  | { state: 'ok'; policy: Policy; etag: string };
+
 export class PolicyStore {
-  readonly get: () => Promise<Policy | null>;
+  readonly get: (() => Promise<Policy | null>) & { invalidate(): void };
 
   constructor(
-    readText: (key: string) => Promise<string | null>,
-    key: string,
+    private readonly readTextWithEtag: (key: string) => Promise<{ text: string; etag: string } | null>,
+    private readonly key: string,
     ttlMs = 60_000,
   ) {
     this.get = memo(ttlMs, async () => {
-      const text = await readText(key);
-      if (text === null) {
+      const r = await this.readForWrite();
+      if (r.state === 'missing') {
         console.error(`access policy ${key} not found; falling back to ADMIN_EMAILS only`);
         return null;
       }
-      try {
-        return parsePolicy(text);
-      } catch (err) {
-        console.error(`access policy ${key} invalid; falling back to ADMIN_EMAILS only:`, err);
+      if (r.state === 'invalid') {
+        console.error(`access policy ${key} invalid; falling back to ADMIN_EMAILS only`);
         return null;
       }
+      return r.policy;
     });
   }
+
+  /** Uncached read that also reports the ETag and distinguishes missing from invalid. */
+  readForWrite = async (): Promise<PolicyRead> => {
+    const res = await this.readTextWithEtag(this.key);
+    if (res === null) return { state: 'missing' };
+    try {
+      return { state: 'ok', policy: parsePolicy(res.text), etag: res.etag };
+    } catch (err) {
+      console.error(`access policy ${this.key} parse error:`, err);
+      return { state: 'invalid', etag: res.etag };
+    }
+  };
+
+  invalidate = (): void => this.get.invalidate();
 }

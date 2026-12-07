@@ -93,18 +93,38 @@ export class FaceRecognizer {
     return this.serial(() => this.deleteNow(faceIds));
   }
 
+  /**
+   * Every chunk and every crop is attempted even when DeleteFaces fails; the ids left in Rekognition
+   * are then logged (so they can be removed by hand) and the first error is rethrown.
+   */
   private async deleteNow(faceIds: string[]): Promise<void> {
-    for (let i = 0; i < faceIds.length; i += DELETE_CHUNK) {
+    const left: string[] = [];
+    let firstError: unknown;
+    try {
+      for (let i = 0; i < faceIds.length; i += DELETE_CHUNK) {
         const chunk = faceIds.slice(i, i + DELETE_CHUNK);
         try {
           // Unknown ids come back as UnsuccessfulFaceDeletions, not as an error.
           await this.rek.send(new DeleteFacesCommand({ CollectionId: this.collection, FaceIds: chunk }));
         } catch (err) {
           // No collection means no faces left to delete.
-          if (!hasName(err, 'ResourceNotFoundException')) throw err;
+          if (!hasName(err, 'ResourceNotFoundException')) {
+            left.push(...chunk);
+            firstError ??= err;
+          }
         }
         await this.storage.deleteKeys(chunk.map((id) => faceCropKey(this.cfg, id)));
+      }
+    } finally {
+      // Also when a crop delete threw: the ids already known to be left in Rekognition are not lost.
+      if (left.length > 0) {
+        console.error(
+          `faces: could not delete ${left.length} face(s) from Rekognition collection ${this.collection}: ${left.join(' ')}`,
+          firstError,
+        );
+      }
     }
+    if (left.length > 0) throw firstError;
   }
 
   /** Runs `fn` alone: one Rekognition operation at a time across all methods. */

@@ -225,6 +225,21 @@ describe('FaceRecognizer.deleteFaces', () => {
     await r.deleteFaces(['y']);
     expect(storage.deleteKeys.mock.calls.flatMap((c) => c[0])).toEqual(['p/_faces/x.jpg', 'p/_faces/y.jpg']);
   });
+  it('a DeleteFaces failure still deletes every crop and logs the ids left in Rekognition, then rethrows', async () => {
+    const { storage, r } = setup();
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mock.on(DeleteFacesCommand).rejectsOnce(Object.assign(new Error('throttled'), { name: 'ThrottlingException' })).resolves({});
+    const ids = Array.from({ length: 1001 }, (_, i) => `f${i}`);
+    await expect(r.deleteFaces(ids)).rejects.toThrow('throttled');
+    expect(mock.commandCalls(DeleteFacesCommand)).toHaveLength(2);
+    expect(storage.deleteKeys.mock.calls.flatMap((c) => c[0])).toEqual(ids.map((id) => `p/_faces/${id}.jpg`));
+    expect(err).toHaveBeenCalledTimes(1);
+    const logged = err.mock.calls[0]!.map(String).join(' ');
+    expect(logged).toContain('f0');
+    expect(logged).toContain('f999');
+    expect(logged).not.toContain('f1000');
+    err.mockRestore();
+  });
   it('does nothing for no ids', async () => {
     const { storage, r } = setup();
     await r.deleteFaces([]);

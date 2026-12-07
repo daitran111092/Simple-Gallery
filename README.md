@@ -18,6 +18,9 @@ Gallery ảnh riêng tư lấy ảnh từ S3. Server Node 22 + TypeScript (Hono,
 | `PUBLIC_ORIGIN` | không (bắt buộc để chỉnh sửa trên web) | Origin công khai của app, ví dụ `https://photos.example.com` (không có `/` cuối). Dùng kiểm tra CSRF cho trang quản lý và cho CORS của bucket; thiếu thì mọi thao tác ghi bị từ chối (403). Khi chạy local với `DEV_USER_EMAIL` mà không đặt thì mặc định `http://localhost:<PORT>` |
 | `PORT` | không | Railway tự đặt; mặc định `3000` |
 | `DEV_USER_EMAIL` | không | Chỉ dùng khi chạy local, bỏ qua kiểm tra JWT. Server từ chối khởi động nếu đặt cùng `NODE_ENV=production` |
+| `ANTHROPIC_API_KEY` | không | Bật tìm ảnh bằng AI (cần cả `VOYAGE_API_KEY`): Claude viết mô tả + tag cho từng ảnh. Xem [Tìm ảnh bằng AI](#tìm-ảnh-bằng-ai) |
+| `VOYAGE_API_KEY` | không | Voyage AI tạo embedding từ mô tả để tìm kiếm. Thiếu một trong hai key thì tính năng AI tắt |
+| `AI_CAPTION_MODEL` | không | Model viết mô tả, mặc định `claude-haiku-5-5` |
 
 ## Cấu trúc trên S3
 
@@ -130,6 +133,7 @@ Với số lượng lớn (hàng chục GB) nên import bằng CLI trên máy th
 - Chỉ lấy `.jpg`/`.jpeg` nằm trực tiếp trong thư mục, không đệ quy vào thư mục con.
 - Mỗi file một dòng log, kể cả file đã có sẵn ("up to date").
 - Chạy lại an toàn: ảnh gốc được ghi với `If-None-Match: *` nên không bao giờ bị ghi đè. Trùng tên và cùng dung lượng thì coi là đã có (nếu đang ở STANDARD thì được chuyển sang `GLACIER_IR` tại chỗ); trùng tên nhưng khác dung lượng là xung đột, bị báo lại và bỏ qua, không ghi đè.
+- Nếu `.env` có `ANTHROPIC_API_KEY` và `VOYAGE_API_KEY`, mỗi ảnh còn được phân tích cho tìm kiếm AI ngay từ file trên máy (cả ảnh đã "up to date" mà chưa có trong chỉ mục). Thiếu key thì in `analysis off (...)` và chỉ import như cũ. Lỗi phân tích chỉ được liệt kê, không làm hỏng import và không đổi mã thoát.
 - Mã thoát: `2` khi sai cách dùng, tên album không hợp lệ hoặc lỗi thiết lập; `1` khi có xung đột hoặc file lỗi; `0` khi mọi thứ ổn.
 - Thời gian: khoảng 6 giờ cho 50 GB với đường truyền upload 20 Mbps.
 
@@ -206,6 +210,23 @@ Mặc định thumbnail (480px WebP) được sinh khi có người xem lần đ
   ```
 
 Script dùng cùng cấu hình với server nên cần đủ biến (`S3_BUCKET`, `CF_TEAM_DOMAIN`, `CF_ACCESS_AUD` hoặc `DEV_USER_EMAIL`, và credentials AWS).
+
+## Tìm ảnh bằng AI
+
+Khi có `ANTHROPIC_API_KEY` và `VOYAGE_API_KEY`, mỗi ảnh được Claude viết mô tả + tag (từ bản 1024px), rồi Voyage AI biến mô tả thành embedding; trang tìm kiếm so khớp câu hỏi với các embedding này. Chỉ mục nằm trong một file JSON trên S3.
+
+- Ảnh upload qua web được phân tích tự động sau khi xử lý xong; `npm run import` cũng phân tích luôn (xem phần import).
+- Ảnh đã có trên S3 từ trước: chạy backfill (chạy lại an toàn, chỉ phân tích ảnh chưa có trong chỉ mục; ảnh JPG dùng bản xem 2560px, không đọc ảnh gốc):
+
+  ```bash
+  node --env-file=.env --import tsx scripts/ai-index.ts [album]
+  # hoặc: npm run ai-index -- [album]
+  ```
+
+  In một dòng cho mỗi ảnh và dòng tổng kết; mã thoát `1` nếu có ảnh lỗi, `2` nếu thiếu key.
+- **Voyage cần thêm phương thức thanh toán** vào tài khoản (200M token miễn phí vẫn được tính). Không có thì bị giới hạn 3 request/phút, quá chậm cho vài nghìn ảnh.
+- Chi phí: khoảng 0,85 USD cho 3000 ảnh với Haiku ở 1024px; embedding gần như nằm trong phần miễn phí.
+- Quyền riêng tư: bản thu nhỏ 1024px của ảnh được gửi tới Anthropic, đoạn mô tả (chữ) được gửi tới Voyage AI. Ảnh gốc không bao giờ được gửi đi.
 
 ## Docker
 

@@ -13,7 +13,21 @@ export interface ImportSummary {
   skipped: number;
   conflicts: string[];
   failed: string[];
+  /** Files captioned + embedded into the AI index during this import. */
+  analyzed: number;
+  /** Files whose analysis failed or threw; never affects the import itself. */
+  analysisFailed: string[];
 }
+
+/** AI analysis hook (Analyzer + AiIndex), run on the local file once its storage steps succeeded. */
+export interface ImportAnalyze {
+  has(album: string, file: string): Promise<boolean>;
+  run(album: string, file: string, image: Buffer): Promise<'ok' | 'failed'>;
+  flush(): Promise<void>;
+}
+
+/** The AI index is rewritten whole on each flush (~16 MB at 3000 photos), so flush only this often. */
+const FLUSH_EVERY = 100;
 
 export type ImportStorage = Pick<
   Storage,
@@ -38,7 +52,9 @@ async function fileSizeOf(p: string): Promise<number> {
  * Imports the JPGs directly inside `dir` into `album`. Never overwrites an existing original:
  * missing originals are uploaded straight to GLACIER_IR, same-size STANDARD originals are archived
  * in place, different-size ones are reported as conflicts and left alone. Missing views/thumbs are
- * rendered from the local file. The local file is only read when an upload or rendition needs it.
+ * rendered from the local file. The local file is only read when an upload, rendition or analysis needs it.
+ * With `analyze`, every file whose storage steps succeeded (including ones already up to date) and that
+ * the AI index does not know yet is analyzed from the local file; analysis problems never fail the import.
  */
 export async function importFolder(opts: {
   dir: string;
@@ -50,9 +66,10 @@ export async function importFolder(opts: {
   /** Local file size, compared with the stored original without reading the file. */
   fileSize?: (p: string) => Promise<number>;
   concurrency?: number;
+  analyze?: ImportAnalyze;
   log?: (line: string) => void;
 }): Promise<ImportSummary> {
-  const { dir, album, storage, cfg } = opts;
+  const { dir, album, storage, cfg, analyze } = opts;
   const readFile = opts.readFile ?? ((p: string) => fsReadFile(p));
   const fileSize = opts.fileSize ?? fileSizeOf;
   const log = opts.log ?? ((line: string) => console.log(line));
@@ -60,7 +77,7 @@ export async function importFolder(opts: {
 
   if (!isValidNewAlbumName(album)) throw new Error(`Invalid album name: ${JSON.stringify(album)}`);
 
-  const summary: ImportSummary = { uploaded: 0, archived: 0, viewsOrThumbs: 0, skipped: 0, conflicts: [], failed: [] };
+  const summary: ImportSummary = { uploaded: 0, archived: 0, viewsOrThumbs: 0, skipped: 0, conflicts: [], failed: [], analyzed: 0, analysisFailed: [] };
 
   const names = (await listDir(dir)).filter(isJpeg).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   const files: string[] = [];
@@ -147,6 +164,39 @@ export async function importFolder(opts: {
       summary.skipped++;
       log(`${name}: up to date`);
     }
+
+    if (analyze) await analyzeOne(name, local);
+  }
+
+  let analysesSinceFlush = 0;
+
+  async function flushIndex(): Promise<void> {
+    analysesSinceFlush = 0;
+    try {
+      await analyze!.flush();
+    } catch (err) {
+      log(`AI index flush FAILED: ${(err as Error).message}`);
+    }
+  }
+
+  /** Never throws: an analysis problem is reported in analysisFailed, the import result stands. */
+  async function analyzeOne(name: string, local: () => Promise<Buffer>): Promise<void> {
+    try {
+      if (await analyze!.has(album, name)) return;
+      const result = await analyze!.run(album, name, await local());
+      if (result === 'ok') {
+        summary.analyzed++;
+        log(`${name}: analyzed`);
+      } else {
+        summary.analysisFailed.push(name);
+        log(`${name}: analysis failed`);
+      }
+    } catch (err) {
+      summary.analysisFailed.push(name);
+      log(`${name}: analysis FAILED: ${(err as Error).message}`);
+      return;
+    }
+    if (++analysesSinceFlush >= FLUSH_EVERY) await flushIndex();
   }
 
   await Promise.all(
@@ -161,12 +211,15 @@ export async function importFolder(opts: {
       }),
     ),
   );
+  if (analyze) await flushIndex();
 
   log(
     `done: ${summary.uploaded} uploaded, ${summary.archived} archived, ${summary.viewsOrThumbs} views/thumbs, ` +
-      `${summary.skipped} skipped, ${summary.conflicts.length} conflicts, ${summary.failed.length} failed`,
+      `${summary.skipped} skipped, ${summary.conflicts.length} conflicts, ${summary.failed.length} failed` +
+      (analyze ? `, ${summary.analyzed} analyzed, ${summary.analysisFailed.length} analysis failed` : ''),
   );
   if (summary.conflicts.length) log(`conflicts: ${summary.conflicts.join(', ')}`);
   if (summary.failed.length) log(`failed: ${summary.failed.join(', ')}`);
+  if (summary.analysisFailed.length) log(`analysis failed: ${summary.analysisFailed.join(', ')}`);
   return summary;
 }

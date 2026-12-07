@@ -89,7 +89,7 @@ describe('importFolder', () => {
     expect(fs.readFile).not.toHaveBeenCalledWith(`${DIR}/notes.txt`);
     expect(fs.readFile).toHaveBeenCalledTimes(2);
     expect(st.listObjects).toHaveBeenCalledTimes(3);
-    expect(sum).toEqual({ uploaded: 2, archived: 0, viewsOrThumbs: 4, skipped: 0, conflicts: [], failed: [] });
+    expect(sum).toEqual({ uploaded: 2, archived: 0, viewsOrThumbs: 4, skipped: 0, conflicts: [], failed: [], analyzed: 0, analysisFailed: [] });
   });
 
   it('re-running on the same state uploads, puts and reads nothing', async () => {
@@ -104,7 +104,7 @@ describe('importFolder', () => {
     expect(st.put).not.toHaveBeenCalled();
     expect(st.archiveInPlace).not.toHaveBeenCalled();
     expect(fs.readFile).not.toHaveBeenCalled();
-    expect(sum).toEqual({ uploaded: 0, archived: 0, viewsOrThumbs: 0, skipped: 2, conflicts: [], failed: [] });
+    expect(sum).toEqual({ uploaded: 0, archived: 0, viewsOrThumbs: 0, skipped: 2, conflicts: [], failed: [], analyzed: 0, analysisFailed: [] });
   });
 
   it('original already in GLACIER_IR with the same size, view missing: only the view is put', async () => {
@@ -120,7 +120,7 @@ describe('importFolder', () => {
     expect(st.archiveInPlace).not.toHaveBeenCalled();
     expect(st.put).toHaveBeenCalledTimes(1);
     expect(st.put).toHaveBeenCalledWith('root/_views/Trip/a.jpg', expect.any(Buffer), 'image/jpeg');
-    expect(sum).toEqual({ uploaded: 0, archived: 0, viewsOrThumbs: 1, skipped: 0, conflicts: [], failed: [] });
+    expect(sum).toEqual({ uploaded: 0, archived: 0, viewsOrThumbs: 1, skipped: 0, conflicts: [], failed: [], analyzed: 0, analysisFailed: [] });
   });
 
   it('original present in STANDARD with the same size: archived in place once', async () => {
@@ -140,7 +140,7 @@ describe('importFolder', () => {
     expect(st.uploadFile).not.toHaveBeenCalled();
     expect(st.put).not.toHaveBeenCalled();
     expect(fs.readFile).not.toHaveBeenCalled();
-    expect(sum).toEqual({ uploaded: 0, archived: 1, viewsOrThumbs: 0, skipped: 0, conflicts: [], failed: [] });
+    expect(sum).toEqual({ uploaded: 0, archived: 1, viewsOrThumbs: 0, skipped: 0, conflicts: [], failed: [], analyzed: 0, analysisFailed: [] });
   });
 
   it('original present with a different size: conflict, nothing touched for that file', async () => {
@@ -244,5 +244,132 @@ describe('importFolder', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+function fakeAnalyze(done: string[] = [], result: (file: string) => Promise<'ok' | 'failed'> = async () => 'ok') {
+  const analyzed = new Set(done);
+  const has = vi.fn(async (_album: string, file: string) => analyzed.has(file));
+  const run = vi.fn(async (_album: string, file: string, _image: Buffer) => {
+    const r = await result(file);
+    analyzed.add(file);
+    return r;
+  });
+  const flush = vi.fn(async () => {});
+  return { has, run, flush };
+}
+
+function runWith(
+  st: ReturnType<typeof fakeStorage>,
+  fs: ReturnType<typeof fakeFs>,
+  analyze: ReturnType<typeof fakeAnalyze>,
+  log: (l: string) => void = () => {},
+) {
+  return importFolder({ dir: DIR, album: 'Trip', storage: st, cfg, ...fs, analyze, log });
+}
+
+describe('importFolder with analyze', () => {
+  it('a new file is analyzed once from the local buffer, after the upload; flushed at the end', async () => {
+    const a = await jpeg();
+    const st = fakeStorage();
+    const fs = fakeFs({ 'a.jpg': a });
+    const an = fakeAnalyze();
+    const sum = await runWith(st, fs, an);
+    expect(an.run).toHaveBeenCalledTimes(1);
+    expect(an.run).toHaveBeenCalledWith('Trip', 'a.jpg', a);
+    expect(an.run.mock.invocationCallOrder[0]).toBeGreaterThan(st.uploadFile.mock.invocationCallOrder[0]!);
+    expect(fs.readFile).toHaveBeenCalledTimes(1);
+    expect(sum.analyzed).toBe(1);
+    expect(sum.analysisFailed).toEqual([]);
+    expect(an.flush).toHaveBeenCalledTimes(1);
+    expect(an.flush.mock.invocationCallOrder[0]).toBeGreaterThan(an.run.mock.invocationCallOrder[0]!);
+  });
+
+  it('an up-to-date file not yet analyzed is analyzed without any upload or put', async () => {
+    const a = await jpeg();
+    const st = fakeStorage();
+    const fs = fakeFs({ 'a.jpg': a });
+    await run(st, fs);
+    for (const f of [st.uploadFile, st.put, st.archiveInPlace]) f.mockClear();
+    const an = fakeAnalyze();
+    const sum = await runWith(st, fs, an);
+    expect(st.uploadFile).not.toHaveBeenCalled();
+    expect(st.put).not.toHaveBeenCalled();
+    expect(st.archiveInPlace).not.toHaveBeenCalled();
+    expect(an.run).toHaveBeenCalledWith('Trip', 'a.jpg', a);
+    expect(sum.analyzed).toBe(1);
+    expect(sum.skipped).toBe(1);
+  });
+
+  it('an already analyzed file is not analyzed again (and not read)', async () => {
+    const st = fakeStorage();
+    const fs = fakeFs({ 'a.jpg': await jpeg() });
+    await run(st, fs);
+    fs.readFile.mockClear();
+    const an = fakeAnalyze(['a.jpg']);
+    const sum = await runWith(st, fs, an);
+    expect(an.has).toHaveBeenCalledWith('Trip', 'a.jpg');
+    expect(an.run).not.toHaveBeenCalled();
+    expect(fs.readFile).not.toHaveBeenCalled();
+    expect(sum.analyzed).toBe(0);
+  });
+
+  it('conflicts and decode failures are not analyzed', async () => {
+    const st = fakeStorage({ 'root/Trip/a.jpg': await jpeg(600, 400) }, ['Trip']);
+    st.uploadFile.mockImplementation(async (k: string) => (k.endsWith('/c.jpg') ? 'conflict' : 'ok'));
+    const fs = fakeFs({ 'a.jpg': await jpeg(900, 700), 'broken.jpg': Buffer.from('nope'), 'c.jpg': await jpeg() });
+    const an = fakeAnalyze();
+    const sum = await runWith(st, fs, an);
+    expect(sum.conflicts.sort()).toEqual(['a.jpg', 'c.jpg']);
+    expect(sum.failed).toEqual(['broken.jpg']);
+    expect(an.run).not.toHaveBeenCalled();
+    expect(sum.analyzed).toBe(0);
+  });
+
+  it("'failed' and thrown analyses go to analysisFailed; import results and failed are unchanged", async () => {
+    const st = fakeStorage();
+    const fs = fakeFs({ 'a.jpg': await jpeg(), 'b.jpg': await jpeg(), 'c.jpg': await jpeg() });
+    const an = fakeAnalyze([], async (file) => {
+      if (file === 'b.jpg') return 'failed';
+      if (file === 'c.jpg') throw new Error('voyage 500');
+      return 'ok';
+    });
+    const lines: string[] = [];
+    const sum = await runWith(st, fs, an, (l) => lines.push(l));
+    expect(sum.uploaded).toBe(3);
+    expect(sum.failed).toEqual([]);
+    expect(sum.conflicts).toEqual([]);
+    expect(sum.analyzed).toBe(1);
+    expect(sum.analysisFailed.sort()).toEqual(['b.jpg', 'c.jpg']);
+    expect(lines.some((l) => l.startsWith('c.jpg:') && l.includes('voyage 500'))).toBe(true);
+    expect(an.flush).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failing flush is logged and does not fail the import', async () => {
+    const st = fakeStorage();
+    const fs = fakeFs({ 'a.jpg': await jpeg() });
+    const an = fakeAnalyze();
+    an.flush.mockRejectedValue(new Error('s3 down'));
+    const lines: string[] = [];
+    const sum = await runWith(st, fs, an, (l) => lines.push(l));
+    expect(sum.uploaded).toBe(1);
+    expect(sum.failed).toEqual([]);
+    expect(lines.some((l) => l.includes('s3 down'))).toBe(true);
+  });
+
+  it('120 files: flushed after the 100th analysis and at the end', async () => {
+    const img = await jpeg(64, 48);
+    const files: Record<string, Buffer> = {};
+    for (let i = 1; i <= 120; i++) files[`p${i}.jpg`] = img;
+    const st = fakeStorage();
+    const fs = fakeFs(files);
+    const an = fakeAnalyze();
+    const sum = await runWith(st, fs, an);
+    expect(sum.analyzed).toBe(120);
+    expect(an.flush).toHaveBeenCalledTimes(2);
+    const firstFlush = an.flush.mock.invocationCallOrder[0]!;
+    const runsBefore = an.run.mock.invocationCallOrder.filter((o) => o < firstFlush).length;
+    expect(runsBefore).toBeGreaterThanOrEqual(100);
+    expect(runsBefore).toBeLessThan(120);
   });
 });

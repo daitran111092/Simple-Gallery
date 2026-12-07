@@ -1,11 +1,17 @@
 // Bulk-import camera JPGs from a local folder into an album (originals straight to GLACIER_IR,
 // views and thumbnails rendered locally). Safe to re-run: existing originals are never overwritten.
+// With ANTHROPIC_API_KEY and VOYAGE_API_KEY set, each photo is also captioned + embedded for AI search
+// (from the local file); analysis failures are listed but never fail the import.
 // Usage: node --env-file=.env --import tsx scripts/import.ts <dir> <album>
 //   (or `npm run import -- <dir> <album>`; needs S3_BUCKET, optional S3_ROOT_PREFIX/AWS_REGION, plus AWS credentials)
 import { S3Client } from '@aws-sdk/client-s3';
 import { loadConfig } from '../src/config.js';
-import { importFolder } from '../src/importer.js';
+import { importFolder, type ImportAnalyze } from '../src/importer.js';
 import { Storage } from '../src/storage.js';
+import { Analyzer } from '../src/ai/analyzer.js';
+import { createCaptioner } from '../src/ai/captioner.js';
+import { Embedder } from '../src/ai/embedder.js';
+import { AiIndex } from '../src/ai/index-store.js';
 
 const [dir, album] = process.argv.slice(2);
 if (!dir || !album) {
@@ -23,9 +29,30 @@ const cfg = loadConfig({
 });
 const storage = new Storage(new S3Client({ region: cfg.awsRegion }), cfg);
 
+let analyze: ImportAnalyze | undefined;
+if (cfg.ai) {
+  const index = new AiIndex(storage, cfg, { captionModel: cfg.ai.captionModel });
+  const analyzer = new Analyzer({
+    captioner: createCaptioner(cfg.ai),
+    embedder: new Embedder(cfg.ai.voyageApiKey),
+    index,
+    storage,
+    // Only analyzeBuffer is used here (on the local file), so views are never fetched or generated.
+    processor: { ensureView: async () => false },
+    cfg,
+  });
+  analyze = {
+    has: (a, f) => index.has(a, f),
+    run: (a, f, image) => analyzer.analyzeBuffer(a, f, image),
+    flush: () => index.flush(),
+  };
+} else {
+  console.log('analysis off (ANTHROPIC_API_KEY / VOYAGE_API_KEY not set)');
+}
+
 let summary;
 try {
-  summary = await importFolder({ dir, album, storage, cfg });
+  summary = await importFolder({ dir, album, storage, cfg, analyze });
 } catch (err) {
   // Invalid album name, unreadable folder or a failed listing: nothing was imported.
   console.error(`import: ${(err as Error).message}`);

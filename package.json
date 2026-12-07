@@ -13,7 +13,8 @@
     "test": "vitest run",
     "thumbs": "tsx scripts/backfill.ts",
     "preview": "tsx scripts/preview.ts",
-    "import": "tsx scripts/import.ts"
+    "import": "tsx scripts/import.ts",
+    "ai-index": "tsx scripts/ai-index.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",

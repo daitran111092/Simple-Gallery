@@ -10,6 +10,11 @@ import { Processor } from './processor.js';
 import { createVerifier } from './auth.js';
 import { accessKey } from './keys.js';
 import { createApp } from './app.js';
+import { createCaptioner } from './ai/captioner.js';
+import { Embedder } from './ai/embedder.js';
+import { AiIndex } from './ai/index-store.js';
+import { Analyzer } from './ai/analyzer.js';
+import { Searcher } from './ai/searcher.js';
 
 const cfg = loadConfig(process.env);
 const storage = new Storage(new S3Client({ region: cfg.awsRegion }), cfg);
@@ -23,7 +28,16 @@ const policyEditor = new PolicyEditor(
 // One limiter for all image work: at most 2 originals decoded at once (24 MP ≈ 250 MB each).
 const imageLimit = pLimit(2);
 const thumbnailer = new Thumbnailer(storage, cfg, imageLimit);
-const processor = new Processor(storage, cfg, imageLimit);
+// Declared before the Processor so its onProcessed hook can reach the Analyzer built after it.
+let analyzer: Analyzer | undefined;
+let searcher: Searcher | undefined;
+const processor = new Processor(storage, cfg, imageLimit, (a, f) => analyzer?.enqueue(a, [f]));
+if (cfg.ai) {
+  const embedder = new Embedder(cfg.ai.voyageApiKey);
+  const index = new AiIndex(storage, cfg, { captionModel: cfg.ai.captionModel });
+  analyzer = new Analyzer({ captioner: createCaptioner(cfg.ai), embedder, index, storage, processor, cfg });
+  searcher = new Searcher({ embedder, index });
+}
 const verify = createVerifier({ teamDomain: cfg.cfTeamDomain, aud: cfg.cfAccessAud });
 
 const app = createApp({
@@ -33,6 +47,7 @@ const app = createApp({
   thumbnailer,
   processor,
   verify,
+  search: searcher,
   admin: { storage, policies, editor: policyEditor, processor },
 });
 

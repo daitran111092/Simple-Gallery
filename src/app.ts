@@ -8,7 +8,8 @@ import { allowedAlbums, canView, isAdmin } from './access.js';
 import { authMiddleware, type VerifyFn } from './auth.js';
 import { isAlbumName, isSafeName, originalKey, viewKey } from './keys.js';
 import { isJpeg } from './renditions.js';
-import { albumListPage, albumPage, notFoundPage } from './views.js';
+import { albumListPage, albumPage, notFoundPage, searchPage } from './views.js';
+import type { Searcher } from './ai/searcher.js';
 import { adminRoutes, type AdminDeps } from './admin/routes.js';
 
 export interface Deps {
@@ -19,11 +20,14 @@ export interface Deps {
   processor: Pick<Processor, 'ensureView'>;
   verify: VerifyFn;
   admin: Omit<AdminDeps, 'cfg'>;
+  /** AI photo search; undefined when AI is off. */
+  search?: Pick<Searcher, 'search'>;
 }
 
 type Env = { Variables: { email: string } };
 
 const NO_STORE = 'private, no-store';
+const SEARCH_UNAVAILABLE = 'Search is unavailable right now, please try again.';
 
 export function createApp(deps: Deps): Hono<Env> {
   const { cfg, storage, policies, thumbnailer, processor } = deps;
@@ -82,7 +86,31 @@ export function createApp(deps: Deps): Hono<Env> {
     const email = c.var.email;
     const policy = await policies.get();
     const albums = allowedAlbums(policy, email, await storage.listAlbums(), cfg.adminEmails);
-    return c.html(albumListPage(email, albums, isAdmin(policy, email, cfg.adminEmails)));
+    return c.html(albumListPage(email, albums, isAdmin(policy, email, cfg.adminEmails), deps.search !== undefined));
+  });
+
+  app.get('/search', async (c) => {
+    const searcher = deps.search;
+    if (!searcher) return notFound(c);
+    const query = (c.req.query('q') ?? '').trim();
+    if (!query) return c.redirect('/', 302);
+    const email = c.var.email;
+    const policy = await policies.get();
+    const admin = isAdmin(policy, email, cfg.adminEmails);
+    const albums = allowedAlbums(policy, email, await storage.listAlbums(), cfg.adminEmails);
+    const candidates = new Set<string>();
+    for (const album of albums) {
+      for (const file of await storage.listImages(album)) candidates.add(`${album}/${file}`);
+    }
+    try {
+      const hits = await searcher.search(query, candidates);
+      // Never trust the searcher to stay inside the candidates: only granted photos are rendered.
+      const visible = hits.filter((h) => candidates.has(`${h.album}/${h.file}`));
+      return c.html(searchPage(email, query, visible, admin));
+    } catch (err) {
+      console.error(`search failed for ${JSON.stringify(query)}`, err);
+      return c.html(searchPage(email, query, [], admin, SEARCH_UNAVAILABLE));
+    }
   });
 
   app.get('/a/:album', async (c) => {

@@ -1,6 +1,7 @@
 import { html, raw } from 'hono/html';
 import type { HtmlEscapedString } from 'hono/utils/html';
 import { BRAND_LOGO, decorHtml } from './decor.js';
+import type { SearchHit } from './ai/searcher.js';
 
 type Html = HtmlEscapedString | Promise<HtmlEscapedString>;
 
@@ -43,8 +44,13 @@ ${opts.script ? html`<script src="${opts.script}" defer></script>
 </html>` as HtmlEscapedString;
 }
 
-export function albumListPage(email: string, albums: string[], admin = false): HtmlEscapedString {
-  const body =
+function searchForm(query = ''): HtmlEscapedString {
+  return html`<form class="search" action="/search" method="get"><input type="search" name="q"${query ? html` value="${query}"` : ''} placeholder="Describe a photo… (Vietnamese or English)" required><button>Search</button></form>
+` as HtmlEscapedString;
+}
+
+export function albumListPage(email: string, albums: string[], admin = false, searchEnabled = false): HtmlEscapedString {
+  const list =
     albums.length === 0
       ? html`<p class="empty">No albums have been shared with you yet.</p>`
       : html`<div class="albums">
@@ -52,6 +58,7 @@ ${albums.map(
   (a) => html`<a class="album" href="${path('a', a)}"><img loading="lazy" src="${path('cover', a)}" alt="" onerror="this.classList.add('broken')"><span class="name">${a}</span></a>
 `,
 )}</div>`;
+  const body = searchEnabled ? html`${searchForm()}${list}` : list;
   return layout('Album', email, body, { admin });
 }
 
@@ -66,6 +73,26 @@ ${files.map((f) => {
 `;
 })}</div>`}`;
   return layout(album, email, body, { admin });
+}
+
+export function searchPage(
+  email: string,
+  query: string,
+  hits: SearchHit[],
+  admin = false,
+  error?: string,
+): HtmlEscapedString {
+  const results = error
+    ? html`<p class="empty">${error}</p>`
+    : hits.length === 0
+      ? html`<p class="empty">No matching photos.</p>`
+      : html`<div class="grid">
+${hits.map(({ album, file, caption }) => {
+  const full = path('view', album, file);
+  return html`<a class="item" href="${full}" data-full="${full}" data-download="${path('download', album, file)}"><img loading="lazy" src="${path('thumb', album, file)}" alt="${caption}" title="${caption}"><span class="album-name">${album}</span></a>
+`;
+})}</div>`;
+  return layout('Search', email, html`${searchForm(query)}${results}`, { admin });
 }
 
 export function notFoundPage(): HtmlEscapedString {

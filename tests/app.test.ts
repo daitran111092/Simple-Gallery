@@ -380,3 +380,120 @@ describe('cache headers', () => {
     expect(res.headers.get('cache-control')).toBe(NO_STORE);
   });
 });
+
+describe('search', () => {
+  const FORM = '<form class="search" action="/search" method="get">';
+  type Hit = { album: string; file: string; caption: string; score: number };
+
+  function withSearch(impl: (q: string, candidates: ReadonlySet<string>) => Promise<Hit[]>) {
+    const made = makeDeps();
+    const search = vi.fn(impl);
+    made.deps.search = { search };
+    return { ...made, search, app: createApp(made.deps) };
+  }
+
+  it('is off without a searcher: no form on / and /search is 404', async () => {
+    const app = createApp(makeDeps().deps);
+    expect(await (await app.request('/', alice)).text()).not.toContain('class="search"');
+    expect((await app.request('/search?q=x', alice)).status).toBe(404);
+  });
+
+  it('shows the search form above the albums when enabled', async () => {
+    const { app } = withSearch(async () => []);
+    const body = await (await app.request('/', alice)).text();
+    expect(body).toContain(
+      `${FORM}<input type="search" name="q" placeholder="Describe a photo… (Vietnamese or English)" required><button>Search</button></form>`,
+    );
+    expect(body.indexOf(FORM)).toBeLessThan(body.indexOf('<div class="albums">'));
+  });
+
+  it('searches only photos of albums the user can see', async () => {
+    const { app, search } = withSearch(async () => []);
+    const res = await app.request('/search?q=cat', alice);
+    expect(res.status).toBe(200);
+    const candidates = search.mock.calls[0]![1];
+    expect(candidates.has('al/a.jpg')).toBe(true);
+    expect(candidates.has('al/b.png')).toBe(true);
+    expect(candidates.has(`${WEIRD}/${WEIRD_FILE}`)).toBe(true);
+    expect([...candidates].some((k) => k.startsWith('secret/'))).toBe(false);
+  });
+
+  it('drops hits outside the candidates even if the searcher returns them', async () => {
+    const { app } = withSearch(async () => [
+      { album: 'secret', file: 's.jpg', caption: 'leaked-caption', score: 0.9 },
+      { album: 'al', file: 'a.jpg', caption: 'a cat', score: 0.5 },
+    ]);
+    const body = await (await app.request('/search?q=cat', alice)).text();
+    expect(body).not.toContain('secret');
+    expect(body).not.toContain('leaked-caption');
+    expect(body).toContain('a cat');
+  });
+
+  it('renders hits as lightbox grid items with caption and album name, escaped', async () => {
+    const { app } = withSearch(async () => [
+      { album: 'al', file: 'a.jpg', caption: 'bé <script>x</script>', score: 0.9 },
+      { album: WEIRD, file: WEIRD_FILE, caption: 'Đà Lạt', score: 0.5 },
+    ]);
+    const res = await app.request('/search?q=cat', alice);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    const body = await res.text();
+    expect(body).toContain('<div class="grid">');
+    expect(body).toContain('href="/view/al/a.jpg" data-full="/view/al/a.jpg" data-download="/download/al/a.jpg"');
+    expect(body).toContain('src="/thumb/al/a.jpg"');
+    expect(body).toContain('alt="bé &lt;script&gt;x&lt;/script&gt;" title="bé &lt;script&gt;x&lt;/script&gt;"');
+    expect(body).not.toContain('<script>x');
+    expect(body).toContain('<span class="album-name">al</span>');
+    expect(body).toContain(`data-full="/view/${enc(WEIRD, WEIRD_FILE)}"`);
+    expect(body).toContain(`<span class="album-name">${WEIRD}</span>`);
+    // form pre-filled with the query
+    expect(body).toContain('name="q" value="cat"');
+  });
+
+  it('says so when nothing matches', async () => {
+    const { app } = withSearch(async () => []);
+    expect(await (await app.request('/search?q=cat', alice)).text()).toContain('No matching photos.');
+  });
+
+  it('redirects an empty or blank query home without searching', async () => {
+    const { app, search } = withSearch(async () => []);
+    for (const url of ['/search?q=%20', '/search?q=', '/search']) {
+      const res = await app.request(url, alice);
+      expect(res.status, url).toBe(302);
+      expect(res.headers.get('location'), url).toBe('/');
+    }
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('shows a friendly message with 200 when the searcher fails', async () => {
+    const { EmbedError } = await import('../src/ai/embedder.js');
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    for (const err of [new EmbedError('voyage down'), new Error('index read failed')]) {
+      const { app } = withSearch(async () => Promise.reject(err));
+      const res = await app.request('/search?q=cat', alice);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+      expect(await res.text()).toContain('Search is unavailable right now, please try again.');
+    }
+    expect(spy).toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+
+  it('passes a Vietnamese query decoded', async () => {
+    const { app, search } = withSearch(async () => []);
+    await app.request('/search?q=b%C3%A9%20%C4%91ang%20kh%C3%B3c', alice);
+    expect(search.mock.calls[0]![0]).toBe('bé đang khóc');
+  });
+
+  it('escapes the query in the pre-filled form', async () => {
+    const { app } = withSearch(async () => []);
+    const body = await (await app.request(`/search?q=${encodeURIComponent('"><script>x')}`, alice)).text();
+    expect(body).toContain('value="&quot;&gt;&lt;script&gt;x"');
+    expect(body).not.toContain('<script>x');
+  });
+
+  it('requires a token', async () => {
+    const { app } = withSearch(async () => []);
+    expect((await app.request('/search?q=x')).status).toBe(403);
+  });
+});

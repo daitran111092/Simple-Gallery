@@ -1,5 +1,6 @@
 // Dev-only: serve every page with in-memory fake data (no S3, no Cloudflare) to check the UI in a browser.
-// Usage: PORT=4321 npm run preview   (PREVIEW_BANNER=1 shows the admin "access.yaml invalid" state)
+// Usage: PORT=4321 npm run preview   (PREVIEW_BANNER=1 shows the admin "access.yaml invalid" state,
+// PREVIEW_NO_HITS=1 shows the "No matching photos." search state)
 import { serve } from '@hono/node-server';
 import sharp from 'sharp';
 import { loadConfig } from '../src/config.js';
@@ -36,6 +37,21 @@ for (const [ai, album] of ALBUMS.entries()) {
   }
 }
 
+// Fake AI search: every photo gets a canned caption; a query matches captions sharing a word (any query
+// that matches nothing returns the first few photos so the results grid is always visible).
+const CAPTIONS = ['Bé Na cười bên bánh sinh nhật', 'Đồi thông Đà Lạt trong sương sớm', 'Cả nhà chụp ảnh trước hồ Xuân Hương', 'Bé đang khóc vì làm rơi kem'];
+const search = async (query: string, candidates: ReadonlySet<string>) => {
+  const words = query.toLowerCase().split(/\s+/);
+  const hits = [...candidates].map((key, i) => {
+    const slash = key.indexOf('/');
+    const caption = CAPTIONS[i % CAPTIONS.length]!;
+    const score = words.filter((w) => caption.toLowerCase().includes(w)).length;
+    return { album: key.slice(0, slash), file: key.slice(slash + 1), caption, score };
+  });
+  const matched = hits.filter((h) => h.score > 0).sort((a, b) => b.score - a.score);
+  return process.env.PREVIEW_NO_HITS ? [] : (matched.length ? matched : hits.slice(0, 8));
+};
+
 let policy: Policy = { admins: new Set([email]), users: new Map([['ban@example.com', new Set([ALBUMS[0]!])]]) };
 const read = async (): Promise<PolicyRead> =>
   process.env.PREVIEW_BANNER ? { state: 'invalid', etag: '"x"' } : { state: 'ok', policy, etag: '"x"' };
@@ -61,6 +77,7 @@ const app = createApp({
   thumbnailer: { getOrCreate: async (a, f) => thumbs.get(`${a}/${f}`) ?? null },
   processor: { ensureView: async () => false },
   verify: async () => email,
+  search: { search },
   admin: {
     storage,
     policies: { get: async () => policy, readForWrite: read },

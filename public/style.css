@@ -81,6 +81,17 @@ main > p a:hover, .empty + a:hover { color: var(--star); }
   animation: as-bob 5s ease-in-out infinite; }
 .empty + a { display: block; text-align: center; margin-top: 8px; }
 
+/* ─── AI search ─── */
+.search { display: flex; gap: 10px; max-width: 640px; margin: 0 auto 28px; padding: 6px; border-radius: 999px;
+  background: var(--panel); border: 1px solid var(--line); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+.search:focus-within { border-color: rgba(255,211,107,.6); box-shadow: var(--glow); }
+main .search input { flex: 1; padding: 9px 18px; border: 0; border-radius: 999px; background: transparent; box-shadow: none; }
+main .search input:focus { box-shadow: none; }
+main .search input::-webkit-search-cancel-button { filter: invert(.7); }
+.search button::before { content: "✦ "; }
+.item .album-name { position: absolute; left: 0; right: 0; bottom: 0; padding: 18px 8px 6px; font: 600 12px/1.3 var(--display);
+  color: var(--text); background: linear-gradient(transparent, rgba(10,8,32,.85)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
+
 /* ─── Album list: tilted cards ─── */
 .albums { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 26px; }
 .album { --r: -1.5deg; position: relative; display: flex; flex-direction: column; overflow: hidden; border-radius: 16px; text-decoration: none;

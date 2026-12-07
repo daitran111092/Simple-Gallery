@@ -87,10 +87,31 @@ describe('findNames span rules', () => {
     expect(ids(r)).toEqual(['Mon']);
     expect(r.rest).toBe('đi chơi');
   });
-  it('lets distinct names share an identical span', () => {
+  it('names claiming the same span become one slot: union of persons, names joined', () => {
     const m = new Map([['Mon', new Set(['a'])], ['Món', new Set(['b'])]]);
     const r = findNames('mon kem', m);
-    expect(ids(r).sort()).toEqual(['Mon', 'Món']);
+    expect(r.matches).toHaveLength(1);
+    expect(r.matches[0]!.name).toBe('Mon'); // "mon" has Mon's exact accents
+    expect([...r.matches[0]!.personIds].sort()).toEqual(['a', 'b']);
     expect(r.rest).toBe('kem');
+    const accented = new Map([['Món', new Set(['b'])], ['Mòn', new Set(['c'])]]);
+    const j = findNames('mon', accented);
+    expect(ids(j)).toEqual(['Mòn / Món']);
+    expect([...j.matches[0]!.personIds].sort()).toEqual(['b', 'c']);
+  });
+  it('a shared span typed with exact accents is shown by that name, still the union', () => {
+    const m = new Map([['Món', new Set(['b'])], ['Mon', new Set(['a'])]]);
+    const r = findNames('Mon', m);
+    expect(ids(r)).toEqual(['Mon']);
+    expect([...r.matches[0]!.personIds].sort()).toEqual(['a', 'b']);
+    expect(ids(findNames('Món', m))).toEqual(['Món']);
+    expect([...findNames('Món', m).matches[0]!.personIds]).toEqual(['b']);
+  });
+  it('a shared span repeated is one slot; another name is still a separate slot', () => {
+    const m = new Map([['Mon', new Set(['a'])], ['Món', new Set(['b'])], ['Na', new Set(['n'])]]);
+    const r = findNames('mon và na với mon', m);
+    expect(ids(r)).toEqual(['Mon', 'Na']);
+    expect([...r.matches[0]!.personIds].sort()).toEqual(['a', 'b']);
+    expect(r.rest).toBe('');
   });
 });

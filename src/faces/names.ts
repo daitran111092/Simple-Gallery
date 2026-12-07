@@ -70,12 +70,12 @@ export function findNames(
 
   // owner[i] = span id (start index) occupying token i; identical spans may be shared.
   const owner: (string | undefined)[] = new Array(tokens.length).fill(undefined);
-  const found: { first: number; group: Group }[] = [];
+  // span → every group claiming it; the one typed with exact accents, if any, names the slot.
+  const spans = new Map<string, { first: number; groups: Group[]; exact?: Group }>();
   const removed: [number, number][] = [];
 
   for (const group of ordered) {
     const n = group.accented.length;
-    let first = -1;
     for (let i = 0; i + n <= tokens.length; i++) {
       let exact = true;
       let plain = true;
@@ -94,12 +94,26 @@ export function findNames(
       if (!free) continue;
       for (let k = 0; k < n; k++) owner[i + k] = span;
       removed.push([tokens[i].start, tokens[i + n - 1].end]);
-      if (first < 0) first = i;
+      let slot = spans.get(span);
+      if (!slot) spans.set(span, (slot = { first: i, groups: [] }));
+      slot.groups.push(group);
+      if (exact) slot.exact = group;
     }
-    if (first >= 0) found.push({ first, group });
   }
 
-  found.sort((a, b) => a.first - b.first);
+  // One span = one person slot (photos of any of its groups). A repeated slot is reported once.
+  const matches: NameMatch[] = [];
+  const seen = new Set<string>();
+  for (const slot of [...spans.values()].sort((a, b) => a.first - b.first)) {
+    const groups = slot.groups.slice().sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+    const id = groups.map((g) => g.accented.join(' ')).join('\n');
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const personIds = new Set<string>();
+    for (const g of groups) for (const p of g.personIds) personIds.add(p);
+    const name = slot.exact?.name ?? groups.map((g) => g.name).join(' / ');
+    matches.push({ name, personIds });
+  }
 
   let rest = '';
   let pos = 0;
@@ -114,8 +128,5 @@ export function findNames(
     .replace(/\s+/g, ' ')
     .trim();
 
-  return {
-    matches: found.map(({ group }) => ({ name: group.name, personIds: group.personIds })),
-    rest,
-  };
+  return { matches, rest };
 }

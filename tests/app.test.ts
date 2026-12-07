@@ -705,6 +705,16 @@ describe('name-aware search', () => {
     expect(search).not.toHaveBeenCalled();
   });
 
+  it('an accentless name matching two people ("Mon" and "Món") finds photos of either', async () => {
+    const { app, store, search } = await withNames();
+    store.setName('A', 'p2', 'Món');
+    const body = await (await app.request('/search?q=mon', alice)).text();
+    expect(shown(body)).toEqual(['A/1.jpg', 'A/2.jpg', 'A/10.jpg', 'A/x.jpg', 'B/b1.jpg']);
+    expect(body).toContain('Showing photos with Mon<');
+    expect(body).not.toContain('Mon and');
+    expect(search).not.toHaveBeenCalled();
+  });
+
   it('lists three names as "A, B and C", escaped', async () => {
     const { app, store } = await withNames();
     store.setName('A', 'p2', 'Na <i>');

@@ -19,6 +19,7 @@ const MAX_MATCHES = 10;
 const DELETE_CHUNK = 1000;
 const CROP_SIZE = 160;
 const CROP_PAD = 0.25;
+const CROP_QUALITY = 80;
 
 const hasName = (err: unknown, name: string): boolean => (err as { name?: string })?.name === name;
 
@@ -32,14 +33,14 @@ async function cropFace(image: Buffer, width: number, height: number, box: Box):
   return sharp(image)
     .extract({ left, top, width: right - left, height: bottom - top })
     .resize(CROP_SIZE, CROP_SIZE, { fit: 'cover' })
-    .jpeg({ quality: 80 })
+    .jpeg({ quality: CROP_QUALITY })
     .toBuffer();
 }
 
 /**
- * Rekognition face indexing and person assignment. Every call runs one at a time, end to end
- * (a whole `recognize` included), so a photo recognized next sees the persons the caller recorded
- * from the previous one instead of starting duplicate persons.
+ * Rekognition face indexing and person assignment. Every call runs one at a time, end to end;
+ * `recognize` records the photo in the store before releasing its slot, so the photo recognized
+ * next sees its persons instead of starting duplicate ones.
  */
 export class FaceRecognizer {
   private readonly rek: RekognitionClient;
@@ -77,7 +78,11 @@ export class FaceRecognizer {
     });
   }
 
-  /** image = makeFaceInput output. IndexFaces, SearchFaces per new face, assigns persons, saves crops; returns records (caller records them). */
+  /**
+   * image = makeFaceInput output. IndexFaces, SearchFaces per new face, assigns persons, saves crops,
+   * records the photo (`store.recordPhoto`, also with zero faces) and returns the records. Callers must not record again.
+   * On failure nothing is recorded and this call's faces and crops are removed (best effort).
+   */
   recognize(album: string, file: string, image: Buffer): Promise<FaceRecord[]> {
     return this.serial(() => this.recognizeNow(album, file, image));
   }
@@ -85,8 +90,11 @@ export class FaceRecognizer {
   /** DeleteFaces (chunks of 1000) + delete crops; tolerant of already-missing ids. */
   deleteFaces(faceIds: string[]): Promise<void> {
     if (faceIds.length === 0) return Promise.resolve();
-    return this.serial(async () => {
-      for (let i = 0; i < faceIds.length; i += DELETE_CHUNK) {
+    return this.serial(() => this.deleteNow(faceIds));
+  }
+
+  private async deleteNow(faceIds: string[]): Promise<void> {
+    for (let i = 0; i < faceIds.length; i += DELETE_CHUNK) {
         const chunk = faceIds.slice(i, i + DELETE_CHUNK);
         try {
           // Unknown ids come back as UnsuccessfulFaceDeletions, not as an error.
@@ -96,25 +104,12 @@ export class FaceRecognizer {
           if (!hasName(err, 'ResourceNotFoundException')) throw err;
         }
         await this.storage.deleteKeys(chunk.map((id) => faceCropKey(this.cfg, id)));
-      }
-    });
+    }
   }
 
-  /**
-   * Runs `fn` alone. The slot is held until the macrotask after `fn` settles, so the caller's
-   * continuation (e.g. `store.recordPhoto` right after `await recognize(...)`) runs before the next call starts.
-   */
+  /** Runs `fn` alone: one Rekognition operation at a time across all methods. */
   private serial<T>(fn: () => Promise<T>): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-      void this.limit(async () => {
-        try {
-          resolve(await fn());
-        } catch (err) {
-          reject(err);
-        }
-        await new Promise((r) => setImmediate(r));
-      });
-    });
+    return this.limit(fn);
   }
 
   private async recognizeNow(album: string, file: string, image: Buffer): Promise<FaceRecord[]> {
@@ -134,24 +129,41 @@ export class FaceRecognizer {
       const box: Box = { l: b.Left ?? 0, t: b.Top ?? 0, w: b.Width ?? 0, h: b.Height ?? 0 };
       return [{ faceId: f.FaceId, box, confidence: f.Confidence ?? 0 }];
     });
-    if (faces.length === 0) return [];
 
-    // Faces of this photo never decide each other's person: two faces in one photo are two people.
-    const ownIds = new Set(faces.map((f) => f.faceId));
-    const records: FaceRecord[] = [];
-    for (const f of faces) {
-      records.push({ ...f, personId: (await this.matchPerson(f.faceId, album, file, ownIds)) ?? this.newId() });
+    const ownIds = faces.map((f) => f.faceId);
+    try {
+      // Two faces in one photo are two people: neither this photo's faces nor a person already
+      // given to one of them decide another face's person.
+      const records: FaceRecord[] = [];
+      const taken = new Set<string>();
+      for (const f of faces) {
+        const personId = (await this.matchPerson(f.faceId, album, file, new Set(ownIds), taken)) ?? this.newId();
+        taken.add(personId);
+        records.push({ ...f, personId });
+      }
+      if (records.length > 0) {
+        const { width = 0, height = 0 } = await sharp(image).metadata();
+        for (const f of records) {
+          await this.storage.put(faceCropKey(this.cfg, f.faceId), await cropFace(image, width, height, f.box), 'image/jpeg');
+        }
+      }
+      this.store.recordPhoto(album, file, records);
+      return records;
+    } catch (err) {
+      // Faces nobody recorded would only be noise in later searches; crops are deleted with them.
+      if (ownIds.length > 0) await this.deleteNow(ownIds).catch(() => {});
+      throw err;
     }
-
-    const { width = 0, height = 0 } = await sharp(image).metadata();
-    for (const f of records) {
-      await this.storage.put(faceCropKey(this.cfg, f.faceId), await cropFace(image, width, height, f.box), 'image/jpeg');
-    }
-    return records;
   }
 
-  /** Person of the most similar known face from another photo, if any. */
-  private async matchPerson(faceId: string, album: string, file: string, ownIds: Set<string>): Promise<string | undefined> {
+  /** Person of the most similar known face from another photo, if any, skipping persons in `taken`. */
+  private async matchPerson(
+    faceId: string,
+    album: string,
+    file: string,
+    ownIds: Set<string>,
+    taken: Set<string>,
+  ): Promise<string | undefined> {
     const res = await this.rek.send(
       new SearchFacesCommand({
         CollectionId: this.collection,
@@ -165,7 +177,8 @@ export class FaceRecognizer {
       const id = m.Face?.FaceId;
       if (!id || ownIds.has(id)) continue;
       const known = await this.store.personOfFace(id);
-      if (known && !(known.album === album && known.file === file)) return known.personId;
+      if (!known || (known.album === album && known.file === file) || taken.has(known.personId)) continue;
+      return known.personId;
     }
     return undefined;
   }

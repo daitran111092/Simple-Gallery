@@ -82,6 +82,45 @@ describe('FaceRecognizer.recognize', () => {
     ]);
     const crop = await sharp(storage.put.mock.calls[0]![1]).metadata();
     expect([crop.format, crop.width, crop.height]).toEqual(['jpeg', 160, 160]);
+    expect(await store.faceIdsOf('al', 'a.jpg')).toEqual(['n1', 'n2']);
+    expect(await store.personOfFace('n2')).toEqual({ personId: 'new-1', album: 'al', file: 'a.jpg' });
+  });
+
+  it('never gives two faces of one photo the same person', async () => {
+    const { store, r } = setup();
+    store.recordPhoto('old', 'x.jpg', [known('k1', 'p1'), known('k2', 'p2')]);
+    mock.on(IndexFacesCommand).resolves(indexed('n1', 'n2', 'n3'));
+    mock.on(SearchFacesCommand, { FaceId: 'n1' }).resolves({ FaceMatches: [match('k1', 99)] });
+    mock.on(SearchFacesCommand, { FaceId: 'n2' }).resolves({ FaceMatches: [match('k1', 98), match('k2', 91)] });
+    mock.on(SearchFacesCommand, { FaceId: 'n3' }).resolves({ FaceMatches: [match('k1', 97)] });
+    const recs = await r.recognize('al', 'a.jpg', await image());
+    expect(recs.map((f) => f.personId)).toEqual(['p1', 'p2', 'new-1']);
+  });
+
+  it('on failure removes the faces it indexed and their crops, records nothing, rethrows', async () => {
+    const { store, storage, r } = setup();
+    mock.on(IndexFacesCommand).resolves(indexed('n1', 'n2'));
+    mock.on(SearchFacesCommand, { FaceId: 'n1' }).resolves({ FaceMatches: [] });
+    mock.on(SearchFacesCommand, { FaceId: 'n2' }).rejects(Object.assign(new Error('slow down'), { name: 'ThrottlingException' }));
+    mock.on(DeleteFacesCommand).resolves({});
+    await expect(r.recognize('al', 'a.jpg', await image())).rejects.toThrow('slow down');
+    expect(mock.commandCalls(DeleteFacesCommand).map((c) => c.args[0].input)).toEqual([
+      { CollectionId: 'col', FaceIds: ['n1', 'n2'] },
+    ]);
+    expect(storage.deleteKeys.mock.calls.flatMap((c) => c[0])).toEqual(['p/_faces/n1.jpg', 'p/_faces/n2.jpg']);
+    expect(await store.status('al', 'a.jpg')).toBeUndefined();
+    expect(await store.personOfFace('n1')).toBeUndefined();
+  });
+
+  it('rethrows the original error when a crop upload fails, even if cleanup fails too', async () => {
+    const { store, storage, r } = setup();
+    mock.on(IndexFacesCommand).resolves(indexed('n1', 'n2'));
+    mock.on(SearchFacesCommand).resolves({ FaceMatches: [] });
+    mock.on(DeleteFacesCommand).rejects(new Error('cleanup failed'));
+    storage.put.mockResolvedValueOnce().mockRejectedValueOnce(new Error('s3 down'));
+    await expect(r.recognize('al', 'a.jpg', await image())).rejects.toThrow('s3 down');
+    expect(mock.commandCalls(DeleteFacesCommand)).toHaveLength(1);
+    expect(await store.status('al', 'a.jpg')).toBeUndefined();
   });
 
   it('crops faces at the image edge', async () => {
@@ -97,14 +136,15 @@ describe('FaceRecognizer.recognize', () => {
   });
 
   it('returns [] without searching when no face is found', async () => {
-    const { storage, r } = setup();
+    const { store, storage, r } = setup();
     mock.on(IndexFacesCommand).resolves({ FaceRecords: [], UnindexedFaces: [{}] });
     expect(await r.recognize('al', 'a.jpg', await image())).toEqual([]);
     expect(mock.commandCalls(SearchFacesCommand)).toHaveLength(0);
     expect(storage.put).not.toHaveBeenCalled();
+    expect(await store.status('al', 'a.jpg')).toBe('done');
   });
 
-  it('serializes whole calls so the next photo sees persons the caller recorded from the previous one', async () => {
+  it('records each photo before the next call starts, so the next photo joins its persons', async () => {
     const { store, r } = setup();
     mock.on(IndexFacesCommand).callsFake((input: { ExternalImageId: string }) =>
       input.ExternalImageId === createHash('sha1').update('al/a.jpg').digest('hex') ? indexed('a1') : indexed('b1'),
@@ -112,10 +152,10 @@ describe('FaceRecognizer.recognize', () => {
     mock.on(SearchFacesCommand, { FaceId: 'a1' }).resolves({ FaceMatches: [] });
     mock.on(SearchFacesCommand, { FaceId: 'b1' }).resolves({ FaceMatches: [match('a1', 99)] });
     const img = await image();
+    // A slow caller: it does not record, and resumes only after a real macrotask.
     const analyze = async (file: string) => {
-      const recs = await r.recognize('al', file, img);
-      for (let i = 0; i < 20; i++) await null; // caller continuation hops before recording
-      store.recordPhoto('al', file, recs);
+      await r.recognize('al', file, img);
+      await new Promise((res) => setTimeout(res, 5));
     };
     await Promise.all([analyze('a.jpg'), analyze('b.jpg')]);
     expect(await store.personOfFace('a1')).toMatchObject({ personId: 'new-1' });

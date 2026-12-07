@@ -3,7 +3,7 @@ import { aiIndexKey } from '../keys.js';
 import type { Storage } from '../storage.js';
 
 export type AiEntry = { caption: string; tags: string[]; embedding: Float32Array; analyzedAt: string };
-export type IndexStorage = Pick<Storage, 'readTextWithEtag' | 'readTextIfChanged' | 'putConditional'>;
+export type IndexStorage = Pick<Storage, 'readTextWithEtag' | 'readTextIfChanged' | 'putConditionalEtag'>;
 
 type Failure = { reason: string; at: string };
 
@@ -78,49 +78,56 @@ function serializeDoc(d: Doc): string {
   });
 }
 
-/** True when `key` was removed after `at`; such a write is stale and must be dropped. */
-function removedAfter(d: Doc, key: string, at: string): boolean {
-  const del = d.deleted.get(key);
-  return del !== undefined && Date.parse(del) > Date.parse(at);
-}
+const isAfter = (a: string | undefined, b: string): boolean => a !== undefined && Date.parse(a) > Date.parse(b);
 
-function applyOp(d: Doc, op: Op): void {
+/** True when `key` was removed after `at`; such a write is stale and must be dropped. */
+const removedAfter = (d: Doc, key: string, at: string): boolean => isAfter(d.deleted.get(key), at);
+
+/** Applies `op` to `d`; returns whether anything changed. */
+function applyOp(d: Doc, op: Op): boolean {
   switch (op.kind) {
     case 'upsert':
-      if (removedAfter(d, op.key, op.entry.analyzedAt)) return;
+      if (removedAfter(d, op.key, op.entry.analyzedAt)) return false;
       d.entries.set(op.key, op.entry);
       d.failed.delete(op.key);
       d.deleted.delete(op.key);
-      return;
+      return true;
     case 'fail':
-      if (removedAfter(d, op.key, op.failure.at)) return;
+      if (removedAfter(d, op.key, op.failure.at)) return false;
       d.failed.set(op.key, op.failure);
-      return;
+      return true;
     case 'remove': {
       const prefix = `${op.album}/`;
       const keys =
         op.file !== undefined
           ? [keyOf(op.album, op.file)]
           : [...new Set([...d.entries.keys(), ...d.failed.keys()])].filter((k) => k.startsWith(prefix));
+      let changed = false;
       for (const k of keys) {
-        d.entries.delete(k);
-        d.failed.delete(k);
-        if (!removedAfter(d, k, op.at)) d.deleted.set(k, op.at);
+        // A record written after this removal (by another writer) wins over it.
+        if (isAfter(d.entries.get(k)?.analyzedAt, op.at) || isAfter(d.failed.get(k)?.at, op.at)) continue;
+        changed = d.entries.delete(k) || changed;
+        changed = d.failed.delete(k) || changed;
+        if (!removedAfter(d, k, op.at) && d.deleted.get(k) !== op.at) {
+          d.deleted.set(k, op.at);
+          changed = true;
+        }
       }
-      return;
+      return changed;
     }
   }
 }
 
-function applyAll(base: Doc, ops: readonly Op[], captionModel: string | undefined): Doc {
-  const d: Doc = {
+function applyAll(base: Doc, ops: readonly Op[], captionModel: string | undefined): { doc: Doc; changed: boolean } {
+  const doc: Doc = {
     captionModel: captionModel ?? base.captionModel,
     entries: new Map(base.entries),
     failed: new Map(base.failed),
     deleted: new Map(base.deleted),
   };
-  for (const op of ops) applyOp(d, op);
-  return d;
+  let changed = false;
+  for (const op of ops) changed = applyOp(doc, op) || changed;
+  return { doc, changed };
 }
 
 /**
@@ -135,7 +142,7 @@ export class AiIndex {
   private readonly captionModel: string | undefined;
   /** Remote state as last read or written; undefined until first load. */
   private base: Doc | undefined;
-  /** ETag of `base`: null when the file is missing, undefined when unknown (after our own write). */
+  /** ETag of `base`: null when the file is missing, undefined when unknown (S3 returned none on our write). */
   private etag: string | null | undefined;
   private checkedAt = 0;
   private pending: Op[] = [];
@@ -195,7 +202,7 @@ export class AiIndex {
 
   private async current(): Promise<Doc> {
     await this.serial(() => this.refreshIfDue());
-    this.view ??= applyAll(this.base ?? emptyDoc(), this.pending, this.captionModel);
+    this.view ??= applyAll(this.base ?? emptyDoc(), this.pending, this.captionModel).doc;
     return this.view;
   }
 
@@ -208,14 +215,32 @@ export class AiIndex {
 
   private async refreshIfDue(): Promise<void> {
     const now = this.now().getTime();
-    if (this.base && now - this.checkedAt < this.reloadMs) return;
-    if (this.base && typeof this.etag === 'string') {
-      const res = await this.storage.readTextIfChanged(this.key, this.etag);
-      this.checkedAt = now;
-      if (res !== 'unchanged') this.setBase(res);
-      return;
+    if (!this.base) return this.load();
+    if (now - this.checkedAt < this.reloadMs) return;
+    try {
+      if (typeof this.etag === 'string') {
+        const res = await this.storage.readTextIfChanged(this.key, this.etag);
+        if (res !== 'unchanged') this.setBase(res);
+      } else {
+        this.setBase(await this.storage.readTextWithEtag(this.key));
+      }
+    } catch (err) {
+      // Keep serving the cached index; retry after reloadMs rather than on every call.
+      console.warn(`AI index: refresh of ${this.key} failed, keeping cached copy:`, err);
     }
-    await this.load();
+    this.checkedAt = now;
+  }
+
+  /** Cheap check that the cached base still matches S3; reloads it (and returns false) when not. */
+  private async isCurrent(): Promise<boolean> {
+    const res =
+      typeof this.etag === 'string'
+        ? await this.storage.readTextIfChanged(this.key, this.etag)
+        : await this.storage.readTextWithEtag(this.key);
+    if (res === 'unchanged' || (res === null && this.etag === null)) return true;
+    this.setBase(res);
+    this.checkedAt = this.now().getTime();
+    return false;
   }
 
   private async load(): Promise<void> {
@@ -232,20 +257,36 @@ export class AiIndex {
 
   private async write(): Promise<void> {
     if (this.pending.length === 0) return;
+    let fresh = false; // base was read from S3 during this flush
     for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt++) {
-      if (attempt > 1 || !this.base || this.etag === undefined) await this.load();
+      if (!fresh && (attempt > 1 || !this.base || this.etag === undefined)) {
+        await this.load();
+        fresh = true;
+      }
       // Ops pushed while the PUT is in flight stay queued for the next flush.
       const ops = this.pending.slice();
-      const merged = applyAll(this.base!, ops, this.captionModel);
-      const cond = this.etag === null ? { ifNoneMatch: '*' as const } : { ifMatch: this.etag! };
-      const res = await this.storage.putConditional(this.key, serializeDoc(merged), 'application/json', cond);
-      if (res === 'ok') {
-        this.base = merged;
-        this.etag = undefined;
+      const { doc: merged, changed } = applyAll(this.base!, ops, this.captionModel);
+      if (!changed) {
+        // A no-op against a cached copy may not be one against the remote (e.g. remove(album)).
+        if (!fresh && !(await this.isCurrent())) {
+          fresh = true;
+          continue;
+        }
         this.pending.splice(0, ops.length);
         this.view = undefined;
         return;
       }
+      const cond = this.etag === null ? { ifNoneMatch: '*' as const } : { ifMatch: this.etag! };
+      const res = await this.storage.putConditionalEtag(this.key, serializeDoc(merged), 'application/json', cond);
+      if (res !== 'conflict') {
+        // Our merged doc is now the remote state; keep its ETag so the next flush/reload needs no download.
+        this.base = merged;
+        this.etag = res.etag || undefined;
+        this.pending.splice(0, ops.length);
+        this.view = undefined;
+        return;
+      }
+      fresh = false;
     }
     throw new Error(`AI index write conflicted ${MAX_WRITE_ATTEMPTS} times in a row: ${this.key}`);
   }

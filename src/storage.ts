@@ -244,9 +244,18 @@ export class Storage {
     body: string,
     contentType: string,
     cond: { ifMatch: string } | { ifNoneMatch: '*' },
-  ): Promise<'ok' | 'conflict'> => {
+  ): Promise<'ok' | 'conflict'> =>
+    (await this.putConditionalEtag(key, body, contentType, cond)) === 'conflict' ? 'conflict' : 'ok';
+
+  /** Like putConditional, but returns the new object's ETag ('' if S3 omitted it). */
+  putConditionalEtag = async (
+    key: string,
+    body: string,
+    contentType: string,
+    cond: { ifMatch: string } | { ifNoneMatch: '*' },
+  ): Promise<{ etag: string } | 'conflict'> => {
     try {
-      await this.s3.send(
+      const res = await this.s3.send(
         new PutObjectCommand({
           Bucket: this.cfg.bucket,
           Key: key,
@@ -255,7 +264,7 @@ export class Storage {
           ...('ifMatch' in cond ? { IfMatch: cond.ifMatch } : { IfNoneMatch: cond.ifNoneMatch }),
         }),
       );
-      return 'ok';
+      return { etag: res?.ETag ?? '' };
     } catch (err) {
       if (isPreconditionConflict(err)) return 'conflict';
       throw err;

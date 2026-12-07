@@ -210,6 +210,16 @@ describe('Storage admin methods', () => {
     await expect(st().putConditional('k', 'b', 't', { ifMatch: 'e' })).rejects.toThrow();
   });
 
+  it('putConditionalEtag returns the new ETag and maps conflicts', async () => {
+    mock.on(PutObjectCommand).resolves({ ETag: '"new"' });
+    expect(await st().putConditionalEtag('k', 'b', 'application/json', { ifMatch: '"old"' })).toEqual({ etag: '"new"' });
+    expect(mock.commandCalls(PutObjectCommand)[0]!.args[0].input).toMatchObject({ Key: 'k', IfMatch: '"old"' });
+    mock.on(PutObjectCommand).resolves({});
+    expect(await st().putConditionalEtag('k', 'b', 't', { ifNoneMatch: '*' })).toEqual({ etag: '' });
+    mock.on(PutObjectCommand).rejects(Object.assign(new Error('x'), { $metadata: { httpStatusCode: 412 } }));
+    expect(await st().putConditionalEtag('k', 'b', 't', { ifMatch: 'e' })).toBe('conflict');
+  });
+
   it('createAlbumMarker puts an empty object at the album prefix', async () => {
     mock.on(PutObjectCommand).resolves({});
     await new Storage(s3, { ...cfg, rootPrefix: 'p/' }).createAlbumMarker('Đà Lạt #1');

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
-import { AiIndex, type IndexStorage } from '../src/ai/index-store.js';
+import { AiIndex } from '../src/ai/index-store.js';
 import type { Config } from '../src/config.js';
+import { fakeDocStorage } from './helpers/fake-doc-storage.js';
 
 const cfg: Config = {
   awsRegion: 'r', bucket: 'b', rootPrefix: 'p/', accessFileKey: '_config/access.yaml',
@@ -8,40 +9,7 @@ const cfg: Config = {
 };
 const KEY = 'p/_ai/index.json';
 
-/** In-memory S3 stand-in with an ETag counter and real conditional-write semantics. */
-function fakeStorage() {
-  const files = new Map<string, { text: string; etag: string }>();
-  let n = 0;
-  const storage = {
-    readTextWithEtag: vi.fn(async (key: string) => {
-      const f = files.get(key);
-      return f ? { ...f } : null;
-    }),
-    readTextIfChanged: vi.fn(async (key: string, etag: string) => {
-      const f = files.get(key);
-      if (!f) return null;
-      return f.etag === etag ? ('unchanged' as const) : { ...f };
-    }),
-    putConditionalEtag: vi.fn(
-      async (key: string, body: string, _ct: string, cond: { ifMatch: string } | { ifNoneMatch: '*' }) => {
-        await hold.promise;
-        const f = files.get(key);
-        if ('ifMatch' in cond ? f?.etag !== cond.ifMatch : f !== undefined) return 'conflict' as const;
-        const etag = `"e${++n}"`;
-        files.set(key, { text: body, etag });
-        return { etag };
-      },
-    ),
-  } satisfies IndexStorage;
-  /** Replace with a pending promise to pause PUTs mid-flight. */
-  const hold = { promise: Promise.resolve() };
-  const calls = () =>
-    storage.readTextWithEtag.mock.calls.length +
-    storage.readTextIfChanged.mock.calls.length +
-    storage.putConditionalEtag.mock.calls.length;
-  const json = () => JSON.parse(files.get(KEY)!.text);
-  return { storage, files, calls, json, hold };
-}
+const fakeStorage = () => fakeDocStorage(KEY);
 
 const clock = (iso = '2026-12-07T00:00:00.000Z') => {
   let t = Date.parse(iso);

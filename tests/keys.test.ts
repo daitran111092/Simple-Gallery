@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isSafeName, isAlbumName, isValidNewAlbumName, isImageFile, albumPrefix, originalKey, thumbKey, accessKey, viewKey, viewsPrefix, thumbsPrefix, aiIndexKey } from '../src/keys.js';
+import { isSafeName, isAlbumName, isValidNewAlbumName, isImageFile, albumPrefix, originalKey, thumbKey, accessKey, viewKey, viewsPrefix, thumbsPrefix, aiIndexKey, facesDocKey, faceCropKey } from '../src/keys.js';
 import type { Config } from '../src/config.js';
 
 const cfg = (rootPrefix: string): Config => ({
@@ -60,6 +60,9 @@ describe('key builders', () => {
     expect(thumbsPrefix(c, 'al')).toBe('p/_thumbs/al/');
     expect(aiIndexKey(c)).toBe('p/_ai/index.json');
     expect(aiIndexKey(cfg(''))).toBe('_ai/index.json');
+    expect(facesDocKey(c)).toBe('p/_ai/faces.json');
+    expect(faceCropKey(c, 'abc-123')).toBe('p/_faces/abc-123.jpg');
+    expect(facesDocKey(cfg(''))).toBe('_ai/faces.json');
   });
   it('works with empty root', () => {
     const c = cfg('');

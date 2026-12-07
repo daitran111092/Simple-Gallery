@@ -341,6 +341,36 @@ describe('Analyzer face step', () => {
   });
 });
 
+describe('Analyzer.setFaces', () => {
+  it('caption only until faces are attached, both steps after', async () => {
+    const s = await setupFaces();
+    const later = new Analyzer({
+      captioner: s.captioner,
+      embedder: s.embedder,
+      index: s.index,
+      storage: s.storage,
+      processor: s.processor,
+      cfg,
+    });
+    expect(await later.analyzeBuffer('al', 'a.jpg', await jpeg())).toBe('ok');
+    expect(s.captioner.caption).toHaveBeenCalledTimes(1);
+    expect(await later.isComplete('al', 'a.jpg')).toBe(true);
+
+    later.setFaces({ recognizer: s.recognizer, store: s.store });
+    expect(await later.missing('al', ['a.jpg'])).toEqual(['a.jpg']);
+    expect(await later.analyzeBuffer('al', 'a.jpg', await jpeg())).toBe('ok');
+    expect(s.captioner.caption).toHaveBeenCalledTimes(1);
+    expect(s.recognizer.recognize).toHaveBeenCalledTimes(1);
+
+    expect(await later.analyzeBuffer('al', 'b.jpg', await jpeg())).toBe('ok');
+    expect(s.captioner.caption).toHaveBeenCalledTimes(2);
+    expect(s.recognizer.recognize).toHaveBeenCalledTimes(2);
+    const storeFlush = vi.spyOn(s.store, 'flush');
+    later.enqueue('al', ['a.jpg']); // nothing missing → skipped; the drain flushes the attached store
+    await vi.waitFor(() => expect(storeFlush).toHaveBeenCalledTimes(1));
+  });
+});
+
 describe('parseAiIndexArgs', () => {
   it('no args → all albums, no flags', () => {
     expect(parseAiIndexArgs([])).toEqual({ album: undefined, retryFailed: false, force: false });

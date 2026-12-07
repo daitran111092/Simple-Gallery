@@ -455,7 +455,7 @@ describe('GET /admin/a/:album unanalyzed', () => {
   it('shows the unanalyzed count and analyze button', async () => {
     const { deps, spies } = makeDeps({ ai: true, missing: ['a.jpg', 'b.png', 'c.jpg'] });
     const body = await (await createApp(deps).request('/admin/a/al', { headers: hdr('t-admin') })).text();
-    expect(body).toContain('3 photos not analyzed yet');
+    expect(body).toContain('3 photos not fully analyzed yet (caption or faces)');
     expect(body).toContain('id="analyze-pending"');
     expect(spies.missing).toHaveBeenCalledWith('al', ['a.jpg', 'b.png']);
   });
@@ -472,7 +472,7 @@ describe('GET /admin/a/:album unanalyzed', () => {
     const res = await createApp(deps).request('/admin/a/al', { headers: hdr('t-admin') });
     expect(res.status).toBe(200);
     const body = await res.text();
-    expect(body).toContain('AI index unavailable');
+    expect(body).toContain('Analysis status unavailable');
     expect(body).not.toContain('analyze-pending');
     expect(body).toContain('id="viewers"');
     expect(err).toHaveBeenCalled();

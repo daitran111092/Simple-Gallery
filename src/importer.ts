@@ -13,7 +13,7 @@ export interface ImportSummary {
   skipped: number;
   conflicts: string[];
   failed: string[];
-  /** Files captioned + embedded into the AI index during this import. */
+  /** Files analyzed during this import: their missing steps (caption + embedding, faces) ran and succeeded. */
   analyzed: number;
   /** Files whose analysis failed or threw; never affects the import itself. */
   analysisFailed: string[];

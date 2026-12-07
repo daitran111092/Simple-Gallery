@@ -5,6 +5,7 @@ import type { Config } from '../src/config.js';
 import { Analyzer } from '../src/ai/analyzer.js';
 import { AiIndex } from '../src/ai/index-store.js';
 import { FaceStore } from '../src/faces/face-store.js';
+import { flushAll } from '../src/faces/setup.js';
 import { fakeDocStorage } from './helpers/fake-doc-storage.js';
 
 const cfg = { rootPrefix: 'root/' } as Config;
@@ -461,9 +462,7 @@ describe('importFolder with the Analyzer (as scripts/import.ts wires it)', () =>
       analyze: {
         has: (al, f) => analyzer.isComplete(al, f),
         run: (al, f, image, opts) => analyzer.analyzeBuffer(al, f, image, opts),
-        flush: async () => {
-          await Promise.all([index.flush(), store.flush()]);
-        },
+        flush: () => flushAll(index, { store }),
       },
     });
     expect(sum.analyzed).toBe(1);

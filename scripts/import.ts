@@ -6,16 +6,14 @@
 // Usage: node --env-file=.env --import tsx scripts/import.ts <dir> <album>
 //   (or `npm run import -- <dir> <album>`; needs S3_BUCKET, optional S3_ROOT_PREFIX/AWS_REGION, plus AWS credentials)
 import { S3Client } from '@aws-sdk/client-s3';
-import { RekognitionClient } from '@aws-sdk/client-rekognition';
 import { loadConfig } from '../src/config.js';
 import { importFolder, type ImportAnalyze } from '../src/importer.js';
 import { Storage } from '../src/storage.js';
-import { Analyzer, type AnalyzerDeps } from '../src/ai/analyzer.js';
+import { Analyzer } from '../src/ai/analyzer.js';
 import { createCaptioner } from '../src/ai/captioner.js';
 import { Embedder } from '../src/ai/embedder.js';
 import { AiIndex } from '../src/ai/index-store.js';
-import { FaceStore } from '../src/faces/face-store.js';
-import { FaceRecognizer } from '../src/faces/recognizer.js';
+import { createFaces, flushAll } from '../src/faces/setup.js';
 
 const [dir, album] = process.argv.slice(2);
 if (!dir || !album) {
@@ -36,21 +34,7 @@ const storage = new Storage(new S3Client({ region: cfg.awsRegion }), cfg);
 let analyze: ImportAnalyze | undefined;
 if (cfg.ai) {
   const index = new AiIndex(storage, cfg, { captionModel: cfg.ai.captionModel });
-  let faces: AnalyzerDeps['faces'];
-  if (cfg.faces) {
-    const store = new FaceStore(storage, cfg);
-    const rek = new RekognitionClient({ region: cfg.awsRegion, maxAttempts: 10, retryMode: 'adaptive' });
-    const recognizer = new FaceRecognizer({ rek, store, storage, cfg });
-    try {
-      await recognizer.ensureCollection();
-      faces = { recognizer, store };
-      console.log(`faces on (collection ${cfg.faces.collection})`);
-    } catch (err) {
-      console.error(`faces off: Rekognition collection ${cfg.faces.collection} unavailable: ${(err as Error).message}`);
-    }
-  } else {
-    console.log('faces off');
-  }
+  const faces = await createFaces(storage, cfg);
   const analyzer = new Analyzer({
     captioner: createCaptioner(cfg.ai),
     embedder: new Embedder(cfg.ai.voyageApiKey),
@@ -64,12 +48,7 @@ if (cfg.ai) {
   analyze = {
     has: (a, f) => analyzer.isComplete(a, f),
     run: (a, f, image, opts) => analyzer.analyzeBuffer(a, f, image, opts),
-    // Both files are flushed even if one fails; the first error is reported.
-    flush: async () => {
-      const [i, s] = await Promise.allSettled([index.flush(), faces?.store.flush()]);
-      if (i.status === 'rejected') throw i.reason;
-      if (s.status === 'rejected') throw s.reason;
-    },
+    flush: () => flushAll(index, faces),
   };
 } else {
   console.log('analysis off (ANTHROPIC_API_KEY / VOYAGE_API_KEY not set)');

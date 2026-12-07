@@ -169,13 +169,14 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     const viewers = viewersOf(read.state === 'ok' ? read.policy : null, album);
     const files = await storage.listImages(album);
     const pending = (await processor.pending(album)).length;
-    // The album page is where photos are deleted and viewers managed: a broken AI index must not 500 it.
+    // Photos with a caption or face step still missing. The album page is where photos are deleted and
+    // viewers managed: a broken AI index or face store must not 500 it.
     let unanalyzed: number | 'unavailable' = 0;
     if (ai) {
       try {
         unanalyzed = (await ai.analyzer.missing(album, files)).length;
       } catch (err) {
-        console.error(`AI index unavailable for album ${album}`, err);
+        console.error(`AI index / face store unavailable for album ${album}`, err);
         unanalyzed = 'unavailable';
       }
     }

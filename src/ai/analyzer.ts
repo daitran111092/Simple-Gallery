@@ -10,6 +10,8 @@ import { CaptionError, type Captioner } from './captioner.js';
 import type { Embedder } from './embedder.js';
 import type { AiIndex } from './index-store.js';
 
+export type AnalyzerFaces = { recognizer: Pick<FaceRecognizer, 'recognize'>; store: FaceStore };
+
 export type AnalyzerDeps = {
   captioner: Pick<Captioner, 'caption'>;
   embedder: Pick<Embedder, 'embed'>;
@@ -18,8 +20,8 @@ export type AnalyzerDeps = {
   processor: Pick<Processor, 'ensureView'>;
   cfg: Config;
   concurrency?: number;
-  /** Face step; absent when face recognition is off. */
-  faces?: { recognizer: Pick<FaceRecognizer, 'recognize'>; store: FaceStore };
+  /** Face step; absent when face recognition is off (or not attached yet, see setFaces). */
+  faces?: AnalyzerFaces;
 };
 
 /**
@@ -59,9 +61,19 @@ export class Analyzer {
   private readonly limit: ReturnType<typeof pLimit>;
   /** `album/file` queued or in flight. */
   private readonly queued = new Set<string>();
+  private faces: AnalyzerFaces | undefined;
 
   constructor(private readonly deps: AnalyzerDeps) {
     this.limit = pLimit(deps.concurrency ?? 2);
+    this.faces = deps.faces;
+  }
+
+  /**
+   * Turns the face step on after construction (the server sets faces up in the background).
+   * Photos analyzed before have their face step pending and are picked up by a later run.
+   */
+  setFaces(faces: AnalyzerFaces): void {
+    this.faces = faces;
   }
 
   /**
@@ -130,7 +142,8 @@ export class Analyzer {
   }
 
   private async steps(album: string, file: string, opts: MissingOptions): Promise<Steps> {
-    const { index, faces } = this.deps;
+    const { index } = this.deps;
+    const faces = this.faces;
     return {
       caption: !!opts.force || pending(await index.status(album, file), opts.retryFailed),
       faces: !!faces && pending(await faces.store.status(album, file), opts.retryFailed),
@@ -172,7 +185,8 @@ export class Analyzer {
    * permanent Rekognition error; rethrows other errors (throttling etc.) with nothing recorded.
    */
   private async faceStep(album: string, file: string, image: Buffer): Promise<'ok' | 'failed'> {
-    const { recognizer, store } = this.deps.faces!;
+    // Only called when steps() saw faces set, and they are never unset.
+    const { recognizer, store } = this.faces!;
     let input: Buffer;
     try {
       input = await makeFaceInput(image);
@@ -205,6 +219,6 @@ export class Analyzer {
 
   private flushQuietly(): void {
     this.deps.index.flush().catch((err) => console.error('analyze: AI index flush failed:', err));
-    this.deps.faces?.store.flush().catch((err) => console.error('analyze: face store flush failed:', err));
+    this.faces?.store.flush().catch((err) => console.error('analyze: face store flush failed:', err));
   }
 }

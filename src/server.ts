@@ -1,7 +1,6 @@
 import { serve } from '@hono/node-server';
 import pLimit from 'p-limit';
 import { S3Client } from '@aws-sdk/client-s3';
-import { RekognitionClient } from '@aws-sdk/client-rekognition';
 import { loadConfig } from './config.js';
 import { Storage } from './storage.js';
 import { PolicyStore } from './access.js';
@@ -15,10 +14,9 @@ import type { AdminDeps } from './admin/routes.js';
 import { createCaptioner } from './ai/captioner.js';
 import { Embedder } from './ai/embedder.js';
 import { AiIndex } from './ai/index-store.js';
-import { Analyzer, type AnalyzerDeps } from './ai/analyzer.js';
+import { Analyzer } from './ai/analyzer.js';
 import { Searcher } from './ai/searcher.js';
-import { FaceStore } from './faces/face-store.js';
-import { FaceRecognizer } from './faces/recognizer.js';
+import { createFaces } from './faces/setup.js';
 
 const cfg = loadConfig(process.env);
 const storage = new Storage(new S3Client({ region: cfg.awsRegion }), cfg);
@@ -40,21 +38,7 @@ const processor = new Processor(storage, cfg, imageLimit, (a, f) => analyzer?.en
 if (cfg.ai) {
   const embedder = new Embedder(cfg.ai.voyageApiKey);
   const index = new AiIndex(storage, cfg, { captionModel: cfg.ai.captionModel });
-  let faces: AnalyzerDeps['faces'];
-  if (cfg.faces) {
-    const store = new FaceStore(storage, cfg);
-    const rek = new RekognitionClient({ region: cfg.awsRegion, maxAttempts: 10, retryMode: 'adaptive' });
-    const recognizer = new FaceRecognizer({ rek, store, storage, cfg });
-    try {
-      await recognizer.ensureCollection();
-      faces = { recognizer, store };
-      console.log(`faces on (collection ${cfg.faces.collection})`);
-    } catch (err) {
-      // Not fatal: the gallery serves without faces until the next restart.
-      console.error(`faces off: Rekognition collection ${cfg.faces.collection} unavailable:`, err);
-    }
-  }
-  analyzer = new Analyzer({ captioner: createCaptioner(cfg.ai), embedder, index, storage, processor, cfg, faces });
+  analyzer = new Analyzer({ captioner: createCaptioner(cfg.ai), embedder, index, storage, processor, cfg });
   searcher = new Searcher({ embedder, index });
   ai = { analyzer, index };
 }
@@ -74,3 +58,14 @@ const app = createApp({
 serve({ fetch: app.fetch, port: cfg.port }, (info) => {
   console.log(`gallery listening on :${info.port}${cfg.devUserEmail ? ` (DEV_USER_EMAIL=${cfg.devUserEmail})` : ''}`);
 });
+
+// Serving never waits on Rekognition: faces attach when ready (or stay off for this process, logged).
+// Photos analyzed before then keep their face step pending for Analyze now / ai-index.
+if (analyzer) {
+  const a = analyzer;
+  createFaces(storage, cfg)
+    .then((faces) => {
+      if (faces) a.setFaces(faces);
+    })
+    .catch((err) => console.error('faces off: setup failed:', err));
+}

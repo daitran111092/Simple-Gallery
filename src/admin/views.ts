@@ -72,9 +72,9 @@ ${pending === 0
   ? ''
   : html`<p class="pending"><span>${plural(pending, 'photo')} not processed yet</span> <button type="button" id="process-pending"${off}>Process now</button></p>`}
 ${unanalyzed === 'unavailable'
-  ? html`<p class="pending"><span>AI index unavailable</span></p>`
+  ? html`<p class="pending"><span>Analysis status unavailable</span></p>`
   : unanalyzed > 0
-  ? html`<p class="pending"><span>${plural(unanalyzed, 'photo')} not analyzed yet</span> <button type="button" id="analyze-pending"${off}>Analyze now</button></p>`
+  ? html`<p class="pending"><span>${plural(unanalyzed, 'photo')} not fully analyzed yet (caption or faces)</span> <button type="button" id="analyze-pending"${off}>Analyze now</button></p>`
   : ''}
 ${files.length === 0
   ? html`<p class="empty">No photos yet.</p>`

@@ -8,17 +8,15 @@
 // --retry-failed (redo steps that failed) or --force (redo every caption; faces already recognized are kept).
 // Exit codes: 0 ok, 1 some analyses or the final flush failed, 2 bad usage / config / listing error.
 import { S3Client } from '@aws-sdk/client-s3';
-import { RekognitionClient } from '@aws-sdk/client-rekognition';
 import pLimit from 'p-limit';
 import { loadConfig } from '../src/config.js';
 import { Processor } from '../src/processor.js';
 import { Storage } from '../src/storage.js';
-import { Analyzer, parseAiIndexArgs, type AnalyzerDeps } from '../src/ai/analyzer.js';
+import { Analyzer, parseAiIndexArgs } from '../src/ai/analyzer.js';
 import { createCaptioner } from '../src/ai/captioner.js';
 import { Embedder } from '../src/ai/embedder.js';
 import { AiIndex } from '../src/ai/index-store.js';
-import { FaceStore } from '../src/faces/face-store.js';
-import { FaceRecognizer } from '../src/faces/recognizer.js';
+import { createFaces, flushAll } from '../src/faces/setup.js';
 
 let args: ReturnType<typeof parseAiIndexArgs>;
 try {
@@ -49,21 +47,7 @@ const storage = new Storage(new S3Client({ region: cfg.awsRegion }), cfg);
 // At most 2 originals decoded at once when a missing view has to be generated.
 const processor = new Processor(storage, cfg, pLimit(2));
 const index = new AiIndex(storage, cfg, { captionModel: cfg.ai.captionModel });
-let faces: AnalyzerDeps['faces'];
-if (cfg.faces) {
-  const store = new FaceStore(storage, cfg);
-  const rek = new RekognitionClient({ region: cfg.awsRegion, maxAttempts: 10, retryMode: 'adaptive' });
-  const recognizer = new FaceRecognizer({ rek, store, storage, cfg });
-  try {
-    await recognizer.ensureCollection();
-    faces = { recognizer, store };
-    console.log(`faces on (collection ${cfg.faces.collection})`);
-  } catch (err) {
-    console.error(`faces off: Rekognition collection ${cfg.faces.collection} unavailable: ${(err as Error).message}`);
-  }
-} else {
-  console.log('faces off');
-}
+const faces = await createFaces(storage, cfg);
 const analyzer = new Analyzer({
   captioner: createCaptioner(cfg.ai),
   embedder: new Embedder(cfg.ai.voyageApiKey),
@@ -81,12 +65,9 @@ let skipped = 0;
 const failed: string[] = [];
 let sinceFlush = 0;
 
-/** Flushes the index and the face store, both even if one fails; throws the first error. */
 async function flush(): Promise<void> {
   sinceFlush = 0;
-  const [i, s] = await Promise.allSettled([index.flush(), faces?.store.flush()]);
-  if (i.status === 'rejected') throw i.reason;
-  if (s.status === 'rejected') throw s.reason;
+  await flushAll(index, faces);
 }
 
 /** Mid-run flush; on failure the ops stay queued and the next flush retries them. */

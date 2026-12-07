@@ -108,9 +108,10 @@ export class Analyzer {
   /** Image files of the album (given list) with at least one missing step (see MissingOptions). */
   async missing(album: string, files: string[], opts: MissingOptions = {}): Promise<string[]> {
     const out: string[] = [];
+    const faceStore = { broken: false };
     for (const file of files) {
       if (!isImageFile(file)) continue;
-      const steps = await this.steps(album, file, opts);
+      const steps = await this.steps(album, file, opts, faceStore);
       if (steps.caption || steps.faces) out.push(file);
     }
     return out;
@@ -141,13 +142,27 @@ export class Analyzer {
     return n;
   }
 
-  private async steps(album: string, file: string, opts: MissingOptions): Promise<Steps> {
+  /**
+   * An unreadable face store must not stop captions: the face step then counts as not runnable.
+   * `faceStore.broken` is shared across one call's photos so the failure is logged once per call, not per photo.
+   */
+  private async steps(
+    album: string,
+    file: string,
+    opts: MissingOptions,
+    faceStore: { broken: boolean } = { broken: false },
+  ): Promise<Steps> {
     const { index } = this.deps;
+    const caption = !!opts.force || pending(await index.status(album, file), opts.retryFailed);
     const faces = this.faces;
-    return {
-      caption: !!opts.force || pending(await index.status(album, file), opts.retryFailed),
-      faces: !!faces && pending(await faces.store.status(album, file), opts.retryFailed),
-    };
+    if (!faces || faceStore.broken) return { caption, faces: false };
+    try {
+      return { caption, faces: pending(await faces.store.status(album, file), opts.retryFailed) };
+    } catch (err) {
+      faceStore.broken = true;
+      console.error(`analyze: face store unavailable, face step skipped (${album}/${file}):`, err);
+      return { caption, faces: false };
+    }
   }
 
   private async runSteps(album: string, file: string, image: Buffer, steps: Steps): Promise<'ok' | 'failed'> {

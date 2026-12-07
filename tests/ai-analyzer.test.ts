@@ -341,6 +341,34 @@ describe('Analyzer face step', () => {
   });
 });
 
+describe('Analyzer with an unreadable face store', () => {
+  async function broken(files: Record<string, Buffer> = {}) {
+    const s = await setupFaces(files);
+    vi.spyOn(s.store, 'status').mockRejectedValue(new Error('faces.json unreadable'));
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    return { ...s, err };
+  }
+
+  it('analyzeStored still captions, skips the face step, logs once', async () => {
+    const s = await broken({ '_views/al/a.jpg': await jpeg() });
+    expect(await s.analyzer.analyzeStored('al', 'a.jpg')).toBe('ok');
+    expect(s.captioner.caption).toHaveBeenCalledTimes(1);
+    expect(await s.index.status('al', 'a.jpg')).toBe('entry');
+    expect(s.recognizer.recognize).not.toHaveBeenCalled();
+    expect(s.err).toHaveBeenCalledTimes(1);
+  });
+
+  it('missing and isComplete reflect captions only and do not throw; missing logs once per call', async () => {
+    const s = await broken({ '_views/al/a.jpg': await jpeg() });
+    expect(await s.analyzer.missing('al', ['a.jpg', 'b.jpg', 'c.jpg'])).toEqual(['a.jpg', 'b.jpg', 'c.jpg']);
+    expect(s.err).toHaveBeenCalledTimes(1);
+    expect(await s.analyzer.isComplete('al', 'a.jpg')).toBe(false);
+    await s.analyzer.analyzeStored('al', 'a.jpg');
+    expect(await s.analyzer.isComplete('al', 'a.jpg')).toBe(true);
+    expect(await s.analyzer.missing('al', ['a.jpg', 'b.jpg'])).toEqual(['b.jpg']);
+  });
+});
+
 describe('Analyzer.setFaces', () => {
   it('caption only until faces are attached, both steps after', async () => {
     const s = await setupFaces();

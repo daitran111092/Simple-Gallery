@@ -3,3 +3,6 @@ dist
 .env
 .superpowers/
 .remember/
+samples/
+.spike/
+samples-*/

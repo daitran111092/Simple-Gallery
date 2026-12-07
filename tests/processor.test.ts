@@ -361,3 +361,50 @@ describe('shared limiter', () => {
     expect(peak).toBe(2);
   });
 });
+
+describe('Processor onProcessed hook', () => {
+  it('is called once after a successful processPhoto', async () => {
+    const st = fakeStorage({ 'al/a.jpg': await jpeg() });
+    const onProcessed = vi.fn();
+    const p = new Processor(st, cfg, 2, onProcessed);
+    await p.processPhoto('al', 'a.jpg');
+    expect(onProcessed).toHaveBeenCalledTimes(1);
+    expect(onProcessed).toHaveBeenCalledWith('al', 'a.jpg');
+  });
+
+  it('is called when renditions already exist (nothing to generate)', async () => {
+    const st = fakeStorage({ 'al/b.png': await png(), '_thumbs/al/b.png.webp': await png() });
+    const onProcessed = vi.fn();
+    const p = new Processor(st, cfg, 2, onProcessed);
+    await p.processPhoto('al', 'b.png');
+    expect(onProcessed).toHaveBeenCalledWith('al', 'b.png');
+  });
+
+  it('is not called when the original is missing', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const onProcessed = vi.fn();
+    const p = new Processor(fakeStorage(), cfg, 2, onProcessed);
+    await p.processPhoto('al', 'a.jpg');
+    await p.processPhoto('al', 'b.png');
+    expect(onProcessed).not.toHaveBeenCalled();
+  });
+
+  it('is not called when the original cannot be decoded', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const st = fakeStorage({ 'al/bad.jpg': Buffer.from('not an image') });
+    const onProcessed = vi.fn();
+    const p = new Processor(st, cfg, 2, onProcessed);
+    await p.processPhoto('al', 'bad.jpg');
+    expect(onProcessed).not.toHaveBeenCalled();
+  });
+
+  it('a throwing hook is logged and does not reject processPhoto', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const st = fakeStorage({ 'al/a.jpg': await jpeg() });
+    const p = new Processor(st, cfg, 2, () => {
+      throw new Error('boom');
+    });
+    await expect(p.processPhoto('al', 'a.jpg')).resolves.toBeUndefined();
+    expect(error).toHaveBeenCalledTimes(1);
+  });
+});

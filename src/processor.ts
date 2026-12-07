@@ -24,6 +24,8 @@ export class Processor {
     private readonly cfg: Config,
     /** Max concurrent generations, or a limiter shared with other image work (keeps total decodes bounded). */
     concurrency: number | ReturnType<typeof pLimit> = 2,
+    /** Fire-and-forget notice that a photo's renditions are in place (not called when the original is missing or undecodable). */
+    private readonly onProcessed?: (album: string, file: string) => void,
   ) {
     this.limit = typeof concurrency === 'number' ? pLimit(concurrency) : concurrency;
   }
@@ -92,7 +94,8 @@ export class Processor {
     const prior = vKey ? this.viewsInflight.get(vKey) : undefined;
     const p = (async () => {
       if (prior) await prior.catch(() => {});
-      await this.limit(() => this.process(album, file));
+      const done = await this.limit(() => this.process(album, file));
+      if (done) this.notifyProcessed(album, file);
     })().finally(() => this.photosInflight.delete(id));
     this.photosInflight.set(id, p);
 
@@ -113,7 +116,17 @@ export class Processor {
     return p;
   }
 
-  private async process(album: string, file: string): Promise<void> {
+  /** The hook must never make processPhoto reject. */
+  private notifyProcessed(album: string, file: string): void {
+    try {
+      this.onProcessed?.(album, file);
+    } catch (err) {
+      console.error(`process: onProcessed hook failed for ${album}/${file}:`, err);
+    }
+  }
+
+  /** false = skipped because the original is missing or cannot be decoded. */
+  private async process(album: string, file: string): Promise<boolean> {
     const oKey = originalKey(this.cfg, album, file);
     const tKey = thumbKey(this.cfg, album, file);
     const vKey = viewKey(this.cfg, album, file);
@@ -129,7 +142,7 @@ export class Processor {
       const info = (await this.storage.listObjects(oKey)).find((o) => o.key === oKey);
       if (!info) {
         console.warn(`process: original missing for ${album}/${file}`);
-        return;
+        return false;
       }
       storageClass = info.storageClass;
     }
@@ -138,7 +151,7 @@ export class Processor {
       const original = await this.storage.getBuffer(oKey);
       if (!original) {
         console.warn(`process: original missing for ${album}/${file}`);
-        return;
+        return false;
       }
       let thumb: Buffer | undefined;
       let view: Buffer | undefined;
@@ -148,7 +161,7 @@ export class Processor {
       } catch (err) {
         // Leave an undecodable original in STANDARD so it is not archived without renditions.
         console.warn(`process: cannot decode ${album}/${file}: ${(err as Error).message}`);
-        return;
+        return false;
       }
       if (thumb) await this.storage.put(tKey, thumb, 'image/webp');
       if (view) {
@@ -159,6 +172,7 @@ export class Processor {
 
     // S3 rejects archiving an object that is already GLACIER_IR, so only STANDARD is archived.
     if (jpg && storageClass === 'STANDARD') await this.storage.archiveInPlace(oKey);
+    return true;
   }
 
   /** Fire-and-forget: queue files (deduped against queued/in-flight), log errors, never throw. Returns number newly queued. */

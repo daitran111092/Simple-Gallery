@@ -1,0 +1,173 @@
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import sharp from 'sharp';
+import { Analyzer } from '../src/ai/analyzer.js';
+import { CaptionError } from '../src/ai/captioner.js';
+import { AiIndex, type IndexStorage } from '../src/ai/index-store.js';
+import type { Config } from '../src/config.js';
+
+const cfg = { rootPrefix: '' } as Config;
+
+const jpeg = () => sharp({ create: { width: 60, height: 40, channels: 3, background: 'red' } }).jpeg().toBuffer();
+const png = () => sharp({ create: { width: 60, height: 40, channels: 3, background: 'blue' } }).png().toBuffer();
+
+/** In-memory index file storage (unconditional writes are enough here). */
+function fakeIndexStorage() {
+  let text: string | undefined;
+  let n = 0;
+  const storage = {
+    readTextWithEtag: vi.fn(async () => (text === undefined ? null : { text, etag: `e${n}` })),
+    readTextIfChanged: vi.fn(async (_k: string, etag: string) =>
+      text === undefined ? null : etag === `e${n}` ? ('unchanged' as const) : { text, etag: `e${n}` },
+    ),
+    putConditionalEtag: vi.fn(async (_k: string, body: string) => {
+      text = body;
+      return { etag: `e${++n}` };
+    }),
+  } satisfies IndexStorage;
+  return storage;
+}
+
+async function setup(files: Record<string, Buffer> = {}) {
+  const index = new AiIndex(fakeIndexStorage(), cfg);
+  const captioner = { caption: vi.fn(async (_img: Buffer, hint: string) => ({ caption: `ảnh ${hint}`, tags: ['a', 'b'] })) };
+  const embedder = {
+    embed: vi.fn(async (texts: string[], _t: 'document' | 'query') => texts.map(() => new Float32Array([1, 2, 3]))),
+  };
+  const storage = { getBuffer: vi.fn(async (k: string) => files[k] ?? null) };
+  const processor = { ensureView: vi.fn(async (_a: string, _f: string) => true) };
+  const analyzer = new Analyzer({ captioner, embedder, index, storage, processor, cfg });
+  return { index, captioner, embedder, storage, processor, analyzer };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('Analyzer.analyzeStored', () => {
+  it('JPG: ensures the view and analyzes it, never reading the original', async () => {
+    const s = await setup({ '_views/al/a.jpg': await jpeg(), 'al/a.jpg': await jpeg() });
+    expect(await s.analyzer.analyzeStored('al', 'a.jpg')).toBe('ok');
+    expect(s.processor.ensureView).toHaveBeenCalledWith('al', 'a.jpg');
+    expect(s.storage.getBuffer).toHaveBeenCalledWith('_views/al/a.jpg');
+    expect(s.storage.getBuffer).not.toHaveBeenCalledWith('al/a.jpg');
+    expect(s.captioner.caption).toHaveBeenCalledWith(expect.any(Buffer), 'al');
+    expect(s.embedder.embed).toHaveBeenCalledWith(['ảnh al\na, b'], 'document');
+    const e = (await s.index.entries()).get('al/a.jpg');
+    expect(e?.caption).toBe('ảnh al');
+    expect(e?.tags).toEqual(['a', 'b']);
+    expect([...e!.embedding]).toEqual([1, 2, 3]);
+  });
+
+  it('other formats: reads the original', async () => {
+    const s = await setup({ 'al/b.png': await png() });
+    expect(await s.analyzer.analyzeStored('al', 'b.png')).toBe('ok');
+    expect(s.processor.ensureView).not.toHaveBeenCalled();
+    expect(s.storage.getBuffer).toHaveBeenCalledWith('al/b.png');
+    expect(await s.index.has('al', 'b.png')).toBe(true);
+  });
+
+  it('ensureView false → skipped, nothing recorded', async () => {
+    const s = await setup({ 'al/a.jpg': await jpeg() });
+    s.processor.ensureView.mockResolvedValue(false);
+    expect(await s.analyzer.analyzeStored('al', 'a.jpg')).toBe('skipped');
+    expect(s.storage.getBuffer).not.toHaveBeenCalled();
+    expect(s.captioner.caption).not.toHaveBeenCalled();
+    expect(await s.index.has('al', 'a.jpg')).toBe(false);
+  });
+
+  it('CaptionError → failed and recorded; a later enqueue does not caption it again', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const s = await setup({ '_views/al/a.jpg': await jpeg() });
+    s.captioner.caption.mockRejectedValue(new CaptionError('model refused to caption image'));
+    expect(await s.analyzer.analyzeStored('al', 'a.jpg')).toBe('failed');
+    expect(await s.index.has('al', 'a.jpg')).toBe(true);
+    expect((await s.index.entries()).has('al/a.jpg')).toBe(false);
+    expect(s.embedder.embed).not.toHaveBeenCalled();
+
+    const flush = vi.spyOn(s.index, 'flush');
+    expect(s.analyzer.enqueue('al', ['a.jpg'])).toBe(1);
+    await vi.waitFor(() => expect(flush).toHaveBeenCalledTimes(1));
+    expect(s.captioner.caption).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Analyzer.analyzeBuffer', () => {
+  it('non-image bytes → failed with the decode error recorded', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const s = await setup();
+    expect(await s.analyzer.analyzeBuffer('al', 'x.jpg', Buffer.from('not an image'))).toBe('failed');
+    expect(s.captioner.caption).not.toHaveBeenCalled();
+    expect(await s.index.has('al', 'x.jpg')).toBe(true);
+  });
+
+  it('rethrows non-caption errors without recording', async () => {
+    const s = await setup();
+    s.embedder.embed.mockRejectedValue(new Error('voyage down'));
+    await expect(s.analyzer.analyzeBuffer('al', 'a.jpg', await jpeg())).rejects.toThrow('voyage down');
+    expect(await s.index.has('al', 'a.jpg')).toBe(false);
+  });
+});
+
+describe('Analyzer.enqueue', () => {
+  it('dedupes, skips non-images, flushes once when the queue drains', async () => {
+    const s = await setup({ '_views/al/a.jpg': await jpeg() });
+    const flush = vi.spyOn(s.index, 'flush');
+    expect(s.analyzer.enqueue('al', ['a.jpg', 'a.jpg', 'x.txt'])).toBe(1);
+    await vi.waitFor(() => expect(flush).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(flush).toHaveBeenCalledTimes(1);
+    expect(s.captioner.caption).toHaveBeenCalledTimes(1);
+    expect(await s.index.has('al', 'a.jpg')).toBe(true);
+  });
+
+  it('dedupes against files already queued by an earlier call', async () => {
+    const s = await setup({ '_views/al/a.jpg': await jpeg() });
+    const flush = vi.spyOn(s.index, 'flush');
+    expect(s.analyzer.enqueue('al', ['a.jpg'])).toBe(1);
+    expect(s.analyzer.enqueue('al', ['a.jpg'])).toBe(0);
+    await vi.waitFor(() => expect(flush).toHaveBeenCalled());
+    expect(s.captioner.caption).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs a throwing embedder, records nothing for that file and keeps going', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const s = await setup({ '_views/al/a.jpg': await jpeg(), '_views/al/b.jpg': await jpeg() });
+    s.embedder.embed.mockRejectedValueOnce(new Error('voyage down'));
+    const flush = vi.spyOn(s.index, 'flush');
+    expect(s.analyzer.enqueue('al', ['a.jpg', 'b.jpg'])).toBe(2);
+    await vi.waitFor(() => expect(flush).toHaveBeenCalledTimes(1));
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(String(error.mock.calls[0]![0])).toContain('al/a.jpg');
+    expect(await s.index.has('al', 'a.jpg')).toBe(false);
+    expect(await s.index.has('al', 'b.jpg')).toBe(true);
+  });
+
+  it('a failing flush is logged, not thrown', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const s = await setup({ '_views/al/a.jpg': await jpeg() });
+    const flush = vi.spyOn(s.index, 'flush').mockRejectedValue(new Error('s3 down'));
+    s.analyzer.enqueue('al', ['a.jpg']);
+    await vi.waitFor(() => expect(error).toHaveBeenCalledTimes(1));
+    expect(flush).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores unsafe names', async () => {
+    const s = await setup();
+    expect(s.analyzer.enqueue('../x', ['a.jpg'])).toBe(0);
+    expect(s.analyzer.enqueue('al', ['a/b.jpg'])).toBe(0);
+  });
+});
+
+describe('Analyzer.missing', () => {
+  it('returns image files with neither an entry nor a failure', async () => {
+    const s = await setup();
+    s.index.upsert('al', 'a.jpg', { caption: 'c', tags: [], embedding: new Float32Array([1]) });
+    s.index.markFailed('al', 'b.jpg', 'refused');
+    expect(await s.analyzer.missing('al', ['a.jpg', 'b.jpg', 'c.png'])).toEqual(['c.png']);
+  });
+
+  it('skips non-image files', async () => {
+    const s = await setup();
+    expect(await s.analyzer.missing('al', ['notes.txt', 'd.webp'])).toEqual(['d.webp']);
+  });
+});

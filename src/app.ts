@@ -11,7 +11,7 @@ import { isJpeg } from './renditions.js';
 import { albumListPage, albumPage, notFoundPage, searchPage } from './views.js';
 import type { Searcher } from './ai/searcher.js';
 import { adminRoutes, type AdminDeps } from './admin/routes.js';
-import type { FaceStore } from './faces/face-store.js';
+import type { FaceStore, Person } from './faces/face-store.js';
 import { peopleRoutes } from './faces/people-routes.js';
 
 export interface Deps {
@@ -124,7 +124,30 @@ export function createApp(deps: Deps): Hono<Env> {
     const files = await guard(c.var.email, album);
     if (!files) return notFound(c);
     const admin = isAdmin(await policies.get(), c.var.email, cfg.adminEmails);
-    return c.html(albumPage(c.var.email, album, files, admin));
+    // People are best effort: a faces failure never takes the album page down.
+    let people: Person[] = [];
+    const faces = deps.faces?.();
+    if (faces) {
+      try {
+        people = await faces.store.peopleInAlbum(album);
+      } catch (err) {
+        console.error(`people lookup failed for ${album}`, err);
+      }
+    }
+    let shown = files;
+    let filter: { personId: string; label: string } | undefined;
+    const wanted = c.req.query('person');
+    const person = wanted === undefined ? undefined : people.find((p) => p.personId === wanted);
+    if (faces && person) {
+      try {
+        const keys = new Set(await faces.store.photosWithAll([new Set([person.personId])], [album]));
+        shown = files.filter((f) => keys.has(`${album}/${f}`));
+        filter = { personId: person.personId, label: person.name ?? 'Unnamed' };
+      } catch (err) {
+        console.error(`person filter failed for ${album}`, err);
+      }
+    }
+    return c.html(albumPage(c.var.email, album, shown, admin, people, filter));
   });
 
   app.get('/cover/:album', async (c) => {

@@ -2,6 +2,7 @@ import { html, raw } from 'hono/html';
 import type { HtmlEscapedString } from 'hono/utils/html';
 import { BRAND_LOGO, decorHtml } from './decor.js';
 import type { SearchHit } from './ai/searcher.js';
+import type { Person } from './faces/face-store.js';
 
 type Html = HtmlEscapedString | Promise<HtmlEscapedString>;
 
@@ -62,17 +63,44 @@ ${albums.map(
   return layout('Album', email, body, { admin });
 }
 
-export function albumPage(email: string, album: string, files: string[], admin = false): HtmlEscapedString {
+function personChip(album: string, p: Person): HtmlEscapedString {
+  return html`<span class="who"><a class="person" href="${path('a', album)}?person=${encodeURIComponent(p.personId)}"><img loading="lazy" src="${path('face', p.coverFaceId)}" alt=""><span class="name">${p.name ?? 'Unnamed'}</span> <span class="count">${p.photos}</span></a><button type="button" class="rename" data-person="${p.personId}" aria-label="Rename">✎</button></span>
+` as HtmlEscapedString;
+}
+
+function peopleSection(album: string, people: Person[]): HtmlEscapedString {
+  const main = people.filter((p) => p.photos > 1);
+  const rest = people.filter((p) => p.photos === 1);
+  return html`<section class="people" data-album="${album}">
+${main.map((p) => personChip(album, p))}${rest.length > 0
+  ? html`<details class="more"><summary>+ ${rest.length} more</summary>
+${rest.map((p) => personChip(album, p))}</details>
+`
+  : ''}</section>
+` as HtmlEscapedString;
+}
+
+export function albumPage(
+  email: string,
+  album: string,
+  files: string[],
+  admin = false,
+  people: Person[] = [],
+  filter?: { personId: string; label: string },
+): HtmlEscapedString {
   const body = html`<h1>${album}</h1>
-${files.length === 0
-  ? html`<p class="empty">This album has no photos yet.</p>`
+${people.length > 0 ? peopleSection(album, people) : ''}${filter
+  ? html`<p class="filter"><span>Photos with ${filter.label}</span> <a href="${path('a', album)}">Show all</a></p>
+`
+  : ''}${files.length === 0
+  ? html`<p class="empty">${filter ? 'No photos here.' : 'This album has no photos yet.'}</p>`
   : html`<div class="grid">
 ${files.map((f) => {
   const full = path('view', album, f);
   return html`<a class="item" href="${full}" data-full="${full}" data-download="${path('download', album, f)}"><img loading="lazy" src="${path('thumb', album, f)}" alt="${f}"></a>
 `;
 })}</div>`}`;
-  return layout(album, email, body, { admin });
+  return layout(album, email, body, { admin, ...(people.length > 0 ? { script: '/static/people.js' } : {}) });
 }
 
 export function searchPage(

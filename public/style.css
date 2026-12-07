@@ -221,3 +221,23 @@ main button.danger:hover:not(:disabled) { background: var(--bad); color: #fff; b
   .grid-floor, .as-planet, .as-ufo, .as-beam, .as-ufo-led, .as-swing, .as-twinkle, .empty { animation: none; }
   .album, .item, .item img, .admin-row, main button { transition: none; }
 }
+
+/* People row on album pages */
+.people { display: flex; align-items: center; gap: 12px; margin: 0 0 22px; padding: 12px 14px; border-radius: 18px; background: var(--panel); border: 1px solid var(--line);
+  overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.people .who, .people .more { display: flex; align-items: center; flex: none; gap: 4px; }
+.people .more { gap: 12px; }
+.people .more summary { cursor: pointer; flex: none; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); color: var(--lav); font: 600 13px var(--display); white-space: nowrap; }
+.people .more summary:hover, .people .more summary:focus-visible { border-color: var(--star); color: var(--star); outline: none; }
+.people .more[open] { align-items: center; }
+.people .more[open] summary { margin-right: 12px; }
+.person { display: flex; align-items: center; gap: 8px; flex: none; padding: 4px 12px 4px 4px; border-radius: 999px; text-decoration: none; color: var(--text);
+  border: 1px solid transparent; transition: border-color .2s, box-shadow .2s; }
+.person:hover, .person:focus-visible { border-color: rgba(255,211,107,.6); box-shadow: var(--glow); outline: none; }
+.person img { width: 56px; height: 56px; border-radius: 50%; object-fit: cover; background: var(--surface); border: 1px solid var(--line); }
+.person .name { font: 600 15px var(--display); white-space: nowrap; max-width: 14ch; overflow: hidden; text-overflow: ellipsis; }
+.person .count { font-size: 12px; color: var(--muted); }
+main .people button.rename { padding: 0; width: 28px; height: 28px; flex: none; font-size: 14px; line-height: 1; box-shadow: none; }
+.filter { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; margin: 0 0 16px; font: 600 18px var(--display); }
+.filter a { font: 500 14px var(--ui); color: var(--lav); text-decoration: none; }
+.filter a:hover, .filter a:focus-visible { color: var(--star); outline: none; }

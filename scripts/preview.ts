@@ -7,6 +7,7 @@ import { loadConfig } from '../src/config.js';
 import { createApp } from '../src/app.js';
 import { makeThumb } from '../src/thumbs.js';
 import type { Policy, PolicyRead } from '../src/access.js';
+import { FaceStore, type FaceRecord } from '../src/faces/face-store.js';
 
 const email = process.env.PREVIEW_EMAIL ?? 'admin@example.com';
 const port = Number(process.env.PORT ?? 4321);
@@ -52,6 +53,31 @@ const search = async (query: string, candidates: ReadonlySet<string>) => {
   return process.env.PREVIEW_NO_HITS ? [] : (matched.length ? matched : hits.slice(0, 8));
 };
 
+// Fake People: faces for the first album only (crops are served as the photo thumbnails).
+const faceStore = new FaceStore(
+  (() => {
+    let file: { text: string; etag: string } | null = null;
+    let n = 0;
+    return {
+      readTextWithEtag: async () => file && { ...file },
+      readTextIfChanged: async (_k: string, etag: string) => (file ? (file.etag === etag ? ('unchanged' as const) : { ...file }) : null),
+      putConditionalEtag: async (_k: string, text: string) => ((file = { text, etag: `"e${++n}"` }), { etag: file.etag }),
+    };
+  })(),
+  cfg,
+);
+const faceRec = (faceId: string, personId: string): FaceRecord => ({ faceId, personId, confidence: 99, box: { l: 0.2, t: 0.2, w: 0.3, h: 0.3 } });
+{
+  const album = ALBUMS[0]!;
+  const files = images.get(album)!;
+  const cast = ['p1', 'p2', 'p3', 'p4', 'p5'];
+  for (const [i, f] of files.entries()) {
+    const ids = [cast[i % 3]!, ...(i === 0 ? ['p4'] : []), ...(i === 1 ? ['p5'] : [])];
+    faceStore.recordPhoto(album, f, ids.map((p, j) => faceRec(`face-${i}-${j}`, p)));
+  }
+  faceStore.setName(album, 'p1', 'Mon');
+}
+
 let policy: Policy = { admins: new Set([email]), users: new Map([['ban@example.com', new Set([ALBUMS[0]!])]]) };
 const read = async (): Promise<PolicyRead> =>
   process.env.PREVIEW_BANNER ? { state: 'invalid', etag: '"x"' } : { state: 'ok', policy, etag: '"x"' };
@@ -79,6 +105,7 @@ const app = createApp({
   processor: { ensureView: async () => false },
   verify: async () => email,
   search: { search },
+  faces: () => ({ store: faceStore }),
   admin: {
     storage,
     policies: { get: async () => policy, readForWrite: read },

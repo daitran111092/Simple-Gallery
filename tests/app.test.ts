@@ -2,6 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { createApp, type Deps } from '../src/app.js';
 import type { Config } from '../src/config.js';
 import type { Policy } from '../src/access.js';
+import { FaceStore, type FaceRecord } from '../src/faces/face-store.js';
+import { fakeDocStorage } from './helpers/fake-doc-storage.js';
 
 const cfg: Config = {
   awsRegion: 'us-east-1',
@@ -513,5 +515,95 @@ describe('search', () => {
   it('requires a token', async () => {
     const { app } = withSearch(async () => []);
     expect((await app.request('/search?q=x')).status).toBe(403);
+  });
+});
+
+describe('album page people', () => {
+  const face = (faceId: string, personId: string): FaceRecord => ({
+    faceId, personId, confidence: 99, box: { l: 0.1, t: 0.1, w: 0.2, h: 0.2 },
+  });
+
+  async function withFaces() {
+    const { deps } = makeDeps();
+    const store = new FaceStore(fakeDocStorage('_ai/faces.json').storage, cfg);
+    store.recordPhoto('al', 'a.jpg', [face('f1', 'p1'), face('f2', 'p2')]);
+    store.recordPhoto('al', 'b.png', [face('f3', 'p1')]);
+    store.recordPhoto('secret', 's.jpg', [face('f4', 'p9')]);
+    await store.flush();
+    return { deps, store, app: createApp({ ...deps, faces: () => ({ store }) }) };
+  }
+
+  it('lists people with names, counts and one-photo people under "+ 1 more"', async () => {
+    const { app, store } = await withFaces();
+    store.setName('al', 'p1', 'Mon');
+    const body = await (await app.request('/a/al', alice)).text();
+    expect(body).toContain('<section class="people" data-album="al">');
+    expect(body).toContain('href="/a/al?person=p1"');
+    expect(body).toContain('src="/face/f1"');
+    expect(body).toContain('<span class="name">Mon</span>');
+    expect(body).toContain('<span class="count">2</span>');
+    expect(body).toContain('data-person="p1"');
+    expect(body).toContain('<details class="more"><summary>+ 1 more</summary>');
+    const more = body.slice(body.indexOf('<details class="more">'));
+    expect(more).toContain('href="/a/al?person=p2"');
+    expect(more).toContain('<span class="name">Unnamed</span>');
+    expect(body.slice(0, body.indexOf('<details class="more">'))).not.toContain('person=p2');
+    expect(body).toContain('<script src="/static/people.js" defer></script>');
+  });
+
+  it('escapes names', async () => {
+    const { app, store } = await withFaces();
+    store.setName('al', 'p1', '<b>x</b>');
+    const body = await (await app.request('/a/al', alice)).text();
+    expect(body).not.toContain('<b>x</b>');
+    expect(body).toContain('&lt;b&gt;x&lt;/b&gt;');
+  });
+
+  it('?person= shows only that person\'s photos with a heading and Show all', async () => {
+    const { app, store } = await withFaces();
+    store.setName('al', 'p2', 'Na');
+    const body = await (await app.request('/a/al?person=p2', alice)).text();
+    expect(body).toContain('Photos with Na');
+    expect(body).toContain('Show all');
+    expect(body).toContain('data-full="/view/al/a.jpg"');
+    expect(body).not.toContain('data-full="/view/al/b.png"');
+  });
+
+  it('filters by Unnamed when the person has no name', async () => {
+    const { app } = await withFaces();
+    const body = await (await app.request('/a/al?person=p1', alice)).text();
+    expect(body).toContain('Photos with Unnamed');
+  });
+
+  it('a person that is not in this album renders the full album with no filter', async () => {
+    const { app } = await withFaces();
+    const body = await (await app.request('/a/al?person=p9', alice)).text();
+    expect(body).toContain('data-full="/view/al/a.jpg"');
+    expect(body).toContain('data-full="/view/al/b.png"');
+    expect(body).not.toContain('Photos with');
+    expect(body).not.toContain('Show all');
+  });
+
+  it('renders the page without a People section when peopleInAlbum rejects', async () => {
+    const { deps, store } = await withFaces();
+    vi.spyOn(store, 'peopleInAlbum').mockRejectedValue(new Error('boom'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const res = await createApp({ ...deps, faces: () => ({ store }) }).request('/a/al?person=p1', alice);
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).not.toContain('class="people"');
+    expect(body).toContain('data-full="/view/al/b.png"');
+  });
+
+  it('has no People section or people.js when faces are off', async () => {
+    const body = await (await createApp(makeDeps().deps).request('/a/al?person=p1', alice)).text();
+    expect(body).not.toContain('class="people"');
+    expect(body).not.toContain('people.js');
+  });
+
+  it('has none when the album has no people', async () => {
+    const { app } = await withFaces();
+    const body = await (await app.request('/a/empty', alice)).text();
+    expect(body).not.toContain('class="people"');
   });
 });

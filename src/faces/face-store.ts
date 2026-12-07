@@ -93,16 +93,13 @@ const isAfter = (a: string | undefined, b: string): boolean => a !== undefined &
 /** True when `key` was removed after `at`; such a write is stale and must be dropped. */
 const removedAfter = (d: Doc, key: string, at: string): boolean => isAfter(d.deleted.get(key), at);
 
-/** The person `personId` ended up as after every recorded merge (another writer may have merged it away). */
+/**
+ * The person `personId` ended up as after every recorded merge, in order (another writer may have merged it away).
+ * Merges are stored with already-resolved ids, so one in-order pass reaches the final person.
+ */
 function resolvePerson(d: Doc, personId: string): string {
-  const seen = new Set<string>();
   let id = personId;
-  while (!seen.has(id)) {
-    seen.add(id);
-    const m = d.merges.find((e) => e.from === id);
-    if (!m) break;
-    id = m.into;
-  }
+  for (const m of d.merges) if (m.from === id) id = m.into;
   return id;
 }
 
@@ -157,7 +154,9 @@ function applyRemove(d: Doc, op: { album: string; file?: string; at: string }): 
   return changed;
 }
 
-function applyMerge(d: Doc, m: MergeEntry): boolean {
+function applyMerge(d: Doc, op: MergeEntry): boolean {
+  // Either side may have been merged away by an earlier merge (possibly another writer's).
+  const m = { ...op, from: resolvePerson(d, op.from), into: resolvePerson(d, op.into) };
   if (m.from === m.into) return false;
   // By id at apply time, so faces of `from` another writer recorded before this lands move too.
   for (const [id, f] of d.faces) if (f.personId === m.from) d.faces.set(id, { ...f, personId: m.into });
@@ -247,7 +246,9 @@ export class FaceStore {
 
   /** Replaces any previous faces of that photo. */
   recordPhoto(album: string, file: string, faces: FaceRecord[]): void {
-    this.doc.push({ kind: 'record', album, file, faces, at: this.stamp() });
+    // Copied: the op may be replayed after a conflict, so later caller mutation must not reach it.
+    const copy = faces.map((f) => ({ faceId: f.faceId, personId: f.personId, confidence: f.confidence, box: { ...f.box } }));
+    this.doc.push({ kind: 'record', album, file, faces: copy, at: this.stamp() });
   }
 
   markFailed(album: string, file: string, reason: string): void {

@@ -86,6 +86,20 @@ describe('FaceStore', () => {
     expect(await s.personIdsInPhoto('A', '1.jpg')).toEqual(['p1']);
   });
 
+  it('recordPhoto keeps its own copy of the faces', async () => {
+    const fs = fakeDocStorage(KEY);
+    const s = new FaceStore(fs.storage, cfg);
+    const faces = [face('f1', 'p1')];
+    s.recordPhoto('A', '1.jpg', faces);
+    faces[0]!.box.w = 0.9;
+    faces[0]!.personId = 'p9';
+    faces.push(face('f2', 'p2'));
+    await s.flush();
+    expect(fs.json().faces).toEqual({
+      f1: { album: 'A', file: '1.jpg', box: { l: 0.1, t: 0.2, w: 0.1, h: 0.1 }, personId: 'p1', confidence: 99.5 },
+    });
+  });
+
   it('setName with undefined clears the name', async () => {
     const s = new FaceStore(fakeDocStorage(KEY).storage, cfg);
     s.recordPhoto('A', '1.jpg', [face('f1', 'p1')]);
@@ -230,6 +244,62 @@ describe('FaceStore', () => {
       await a.flush();
       await b.flush();
       expect(fs.json().faces.f3.personId).toBe('p2');
+    });
+
+    it('resolves a person through merge history in order, including a merge back', async () => {
+      const fs = fakeDocStorage(KEY);
+      const at = '2026-12-01T00:00:00.000Z';
+      fs.files.set(KEY, {
+        etag: '"x"',
+        text: JSON.stringify({
+          version: 1, photos: {}, failed: {}, faces: {}, names: {}, deleted: {},
+          merges: [{ from: 'p1', into: 'p2', album: 'A', at, by: 'x' }, { from: 'p2', into: 'p1', album: 'A', at, by: 'x' }],
+        }),
+      });
+      const s = new FaceStore(fs.storage, cfg);
+      s.recordPhoto('A', '1.jpg', [face('f1', 'p2'), face('f2', 'p1')]);
+      expect((await s.personOfFace('f1'))!.personId).toBe('p1');
+      expect((await s.personOfFace('f2'))!.personId).toBe('p1');
+    });
+
+    it('merging back a person that was merged away is a no-op, and later faces stay together', async () => {
+      const fs = fakeDocStorage(KEY);
+      const s = new FaceStore(fs.storage, cfg);
+      s.recordPhoto('A', '1.jpg', [face('f1', 'p1')]);
+      s.recordPhoto('A', '2.jpg', [face('f2', 'p2')]);
+      s.merge('p1', 'p2', 'A', 'x');
+      s.merge('p2', 'p1', 'A', 'x'); // p1 is already p2
+      s.recordPhoto('A', '3.jpg', [face('f3', 'p1')]);
+      await s.flush();
+      const doc = fs.json();
+      expect(Object.values(doc.faces).map((f: any) => f.personId)).toEqual(['p2', 'p2', 'p2']);
+      expect(doc.merges.map((m: any) => [m.from, m.into])).toEqual([['p1', 'p2']]);
+    });
+
+    it('resolves the target through a merge another writer landed first', async () => {
+      const fs = fakeDocStorage(KEY);
+      const seed = new FaceStore(fs.storage, cfg);
+      seed.recordPhoto('A', '1.jpg', [face('f1', 'p1')]);
+      seed.recordPhoto('A', '2.jpg', [face('f2', 'p2')]);
+      seed.recordPhoto('B', '1.jpg', [face('f3', 'p3'), face('f4', 'p1')]);
+      seed.setName('A', 'p1', 'Mon');
+      seed.setName('A', 'p2', 'Mon');
+      seed.setName('B', 'p1', 'Bé Mon');
+      seed.setName('B', 'p3', 'Ba');
+      await seed.flush();
+      const a = new FaceStore(fs.storage, cfg, { now: clock('2026-12-08T00:00:00.000Z').now });
+      const b = new FaceStore(fs.storage, cfg);
+      await a.status('A', '1.jpg');
+      await b.status('A', '1.jpg');
+      a.merge('p1', 'p2', 'A', 'alice@x');
+      b.merge('p2', 'p3', 'A', 'bob@x');
+      await b.flush();
+      await a.flush(); // conflicts; p2 is now p3, so p1 merges into p3
+      const doc = fs.json();
+      expect(Object.values(doc.faces).map((f: any) => f.personId)).toEqual(['p3', 'p3', 'p3', 'p3']);
+      // A: p2's "Mon" moved to p3, then p1's "Mon" lost to it; B: p3 keeps "Ba" over p1's "Bé Mon".
+      expect(doc.names).toEqual({ A: { p3: 'Mon' }, B: { p3: 'Ba' } });
+      expect(doc.merges.map((m: any) => [m.from, m.into, m.by])).toEqual([['p2', 'p3', 'bob@x'], ['p1', 'p3', 'alice@x']]);
     });
 
     it('merging a person into itself changes nothing', async () => {

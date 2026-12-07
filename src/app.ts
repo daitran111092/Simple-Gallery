@@ -9,10 +9,11 @@ import { authMiddleware, type VerifyFn } from './auth.js';
 import { isAlbumName, isSafeName, originalKey, viewKey } from './keys.js';
 import { isJpeg } from './renditions.js';
 import { albumListPage, albumPage, notFoundPage, searchPage } from './views.js';
-import type { Searcher } from './ai/searcher.js';
+import type { SearchHit, Searcher } from './ai/searcher.js';
 import { adminRoutes, type AdminDeps } from './admin/routes.js';
 import type { FaceStore, Person } from './faces/face-store.js';
 import { peopleRoutes } from './faces/people-routes.js';
+import { findNames } from './faces/names.js';
 
 export interface Deps {
   cfg: Config;
@@ -93,6 +94,31 @@ export function createApp(deps: Deps): Hono<Env> {
     return c.html(albumListPage(email, albums, isAdmin(policy, email, cfg.adminEmails), deps.search !== undefined));
   });
 
+  /**
+   * Person names in the query, resolved only against names set in `albums` (names are album-scoped).
+   * `keys` are the candidates holding every named person, in listing order (album, then file).
+   * Undefined — plain semantic search — when faces are off, nothing matched, or the face store fails.
+   */
+  async function resolveNames(
+    query: string,
+    albums: string[],
+    candidates: ReadonlySet<string>,
+  ): Promise<{ names: string[]; keys: Set<string>; rest: string } | undefined> {
+    const faces = deps.faces?.();
+    if (!faces) return undefined;
+    try {
+      const { matches, rest } = findNames(query, await faces.store.namesIn(albums));
+      if (matches.length === 0) return undefined;
+      const withAll = new Set(await faces.store.photosWithAll(matches.map((m) => m.personIds), albums));
+      const keys = new Set([...candidates].filter((k) => withAll.has(k)));
+      // Leftover punctuation alone ("Mon, Na!") is not something to search for.
+      return { names: matches.map((m) => m.name), keys, rest: /[\p{L}\p{N}]/u.test(rest) ? rest : '' };
+    } catch (err) {
+      console.error(`name lookup failed for ${JSON.stringify(query)}`, err);
+      return undefined;
+    }
+  }
+
   app.get('/search', async (c) => {
     const searcher = deps.search;
     if (!searcher) return notFound(c);
@@ -108,6 +134,23 @@ export function createApp(deps: Deps): Hono<Env> {
       const candidates = new Set<string>();
       for (const album of albums) {
         for (const file of await storage.listImages(album)) candidates.add(`${album}/${file}`);
+      }
+      const named = await resolveNames(query, albums, candidates);
+      if (named) {
+        const { names, keys, rest } = named;
+        // The rest of the query ranks only the named people's photos, uncapped; a name-only query never calls the searcher.
+        const ranked =
+          rest && keys.size > 0
+            ? (await searcher.search(rest, keys, keys.size)).filter((h) => keys.has(`${h.album}/${h.file}`))
+            : [];
+        const seen = new Set(ranked.map((h) => `${h.album}/${h.file}`));
+        const hits: SearchHit[] = [...ranked];
+        for (const key of keys) {
+          if (seen.has(key)) continue;
+          const slash = key.indexOf('/');
+          hits.push({ album: key.slice(0, slash), file: key.slice(slash + 1), caption: '', score: 0 });
+        }
+        return c.html(searchPage(email, query, hits, admin, undefined, names));
       }
       const hits = await searcher.search(query, candidates);
       // Never trust the searcher to stay inside the candidates: only granted photos are rendered.

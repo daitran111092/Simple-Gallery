@@ -607,3 +607,135 @@ describe('album page people', () => {
     expect(body).not.toContain('class="people"');
   });
 });
+
+describe('name-aware search', () => {
+  type Hit = { album: string; file: string; caption: string; score: number };
+  const face = (faceId: string, personId: string): FaceRecord => ({
+    faceId, personId, confidence: 99, box: { l: 0.1, t: 0.1, w: 0.2, h: 0.2 },
+  });
+  // Listed the way storage lists them: albums sorted, files numeric-aware.
+  const library: Record<string, string[]> = {
+    A: ['1.jpg', '2.jpg', '10.jpg', 'x.jpg'],
+    B: ['b1.jpg', 'b2.jpg'],
+    C: ['c1.jpg'],
+  };
+  const bob = as('t-bob');
+
+  async function withNames(impl: (q: string, candidates: ReadonlySet<string>, limit?: number) => Promise<Hit[]> = async () => []) {
+    const { deps } = makeDeps();
+    const policy: Policy = {
+      admins: new Set(),
+      users: new Map([
+        ['alice@x.com', new Set(['A', 'B'])],
+        ['bob@x.com', new Set(['B'])],
+      ]),
+    };
+    deps.storage = { ...deps.storage, listAlbums: async () => Object.keys(library), listImages: async (a: string) => library[a] ?? [] };
+    deps.policies = { get: async () => policy };
+    deps.verify = async (token) => {
+      if (token === 't-alice') return 'alice@x.com';
+      if (token === 't-bob') return 'bob@x.com';
+      throw new Error('bad token');
+    };
+    const search = vi.fn(impl);
+    deps.search = { search };
+    const store = new FaceStore(fakeDocStorage('_ai/faces.json').storage, cfg);
+    // p1 is Mon in A and Minh Quân in B; p2 is Na in A; p3 is Mon in C (alice can't see C).
+    store.recordPhoto('A', '1.jpg', [face('f1', 'p1'), face('f2', 'p2')]);
+    store.recordPhoto('A', '2.jpg', [face('f3', 'p1')]);
+    store.recordPhoto('A', '10.jpg', [face('f4', 'p1')]);
+    store.recordPhoto('A', 'x.jpg', [face('f5', 'p2')]);
+    store.recordPhoto('B', 'b1.jpg', [face('f6', 'p1')]);
+    store.recordPhoto('B', 'b2.jpg', [face('f7', 'p4')]);
+    store.recordPhoto('C', 'c1.jpg', [face('f8', 'p3')]);
+    store.setName('A', 'p1', 'Mon');
+    store.setName('B', 'p1', 'Minh Quân');
+    store.setName('A', 'p2', 'Na');
+    store.setName('C', 'p3', 'Mon');
+    await store.flush();
+    return { deps, store, search, app: createApp({ ...deps, faces: () => ({ store }) }) };
+  }
+
+  const shown = (body: string) => [...body.matchAll(/data-full="\/view\/([^"]+)"/g)].map((m) => decodeURIComponent(m[1]!));
+
+  it('a name finds that person in every album the user can see, without calling the searcher', async () => {
+    const { app, search } = await withNames();
+    const res = await app.request('/search?q=Mon', alice);
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(shown(body)).toEqual(['A/1.jpg', 'A/2.jpg', 'A/10.jpg', 'B/b1.jpg']);
+    expect(body).toContain('Showing photos with Mon');
+    expect(body).toContain('alt="1.jpg"');
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('a name set only in an album the user cannot see is plain semantic search', async () => {
+    const { app, search } = await withNames(async () => [{ album: 'B', file: 'b2.jpg', caption: 'a dog', score: 0.4 }]);
+    const body = await (await app.request('/search?q=Mon', bob)).text();
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(search.mock.calls[0]![0]).toBe('Mon');
+    expect([...search.mock.calls[0]![1]]).toEqual(['B/b1.jpg', 'B/b2.jpg']);
+    expect(body).not.toContain('Showing photos with');
+    expect(shown(body)).toEqual(['B/b2.jpg']);
+  });
+
+  it('the rest of the query ranks only that person\'s photos; unranked ones follow, uncapped', async () => {
+    const { app, search } = await withNames(async () => [
+      { album: 'A', file: '10.jpg', caption: 'chơi pickleball', score: 0.8 },
+      { album: 'A', file: 'x.jpg', caption: 'not Mon', score: 0.7 },
+    ]);
+    const body = await (await app.request(`/search?q=${encodeURIComponent('Mon chơi pickleball')}`, alice)).text();
+    expect(search).toHaveBeenCalledTimes(1);
+    const [q, candidates, limit] = search.mock.calls[0]!;
+    expect(q).toBe('chơi pickleball');
+    expect([...candidates].sort()).toEqual(['A/1.jpg', 'A/10.jpg', 'A/2.jpg', 'B/b1.jpg']);
+    expect(limit).toBe(4);
+    expect(shown(body)).toEqual(['A/10.jpg', 'A/1.jpg', 'A/2.jpg', 'B/b1.jpg']);
+    expect(body).toContain('alt="chơi pickleball"');
+    expect(body).toContain('Showing photos with Mon');
+  });
+
+  it('two names keep only photos with both', async () => {
+    const { app, search } = await withNames();
+    for (const q of ['Mon và Na', 'Mon, Na!']) {
+      const body = await (await app.request(`/search?q=${encodeURIComponent(q)}`, alice)).text();
+      expect(shown(body), q).toEqual(['A/1.jpg']);
+      expect(body, q).toContain('Showing photos with Mon and Na');
+    }
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('lists three names as "A, B and C", escaped', async () => {
+    const { app, store } = await withNames();
+    store.setName('A', 'p2', 'Na <i>');
+    store.setName('B', 'p4', 'Bé');
+    const body = await (await app.request(`/search?q=${encodeURIComponent('Mon, Na i và Bé')}`, alice)).text();
+    expect(body).toContain('Showing photos with Mon, Na &lt;i&gt; and Bé');
+    expect(body).not.toContain('Na <i>');
+    expect(shown(body)).toEqual([]);
+    expect(body).toContain('No matching photos.');
+  });
+
+  it('falls back to plain semantic search when the face store fails', async () => {
+    for (const method of ['namesIn', 'photosWithAll'] as const) {
+      const { app, store, search } = await withNames(async () => [{ album: 'A', file: '2.jpg', caption: 'cap', score: 0.5 }]);
+      vi.spyOn(store, method).mockRejectedValue(new Error('faces down'));
+      const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const res = await app.request('/search?q=Mon', alice);
+      expect(res.status, method).toBe(200);
+      const body = await res.text();
+      expect(search.mock.calls[0]![0], method).toBe('Mon');
+      expect(search.mock.calls[0]![1].size, method).toBe(6);
+      expect(body, method).not.toContain('Showing photos with');
+      expect(shown(body), method).toEqual(['A/2.jpg']);
+      expect(spy, method).toHaveBeenCalled();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('is plain semantic search while faces are not attached', async () => {
+    const { deps, search } = await withNames();
+    await createApp({ ...deps, faces: () => undefined }).request('/search?q=Mon', alice);
+    expect(search.mock.calls[0]![0]).toBe('Mon');
+  });
+});

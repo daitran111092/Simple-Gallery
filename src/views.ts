@@ -103,13 +103,24 @@ ${files.map((f) => {
   return layout(album, email, body, { admin, ...(people.length > 0 ? { script: '/static/people.js' } : {}) });
 }
 
+/** "Mon", "Mon and Na", "Mon, Na and Bé". */
+function joinNames(names: string[]): string {
+  return names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
 export function searchPage(
   email: string,
   query: string,
   hits: SearchHit[],
   admin = false,
   error?: string,
+  withNames: string[] = [],
 ): HtmlEscapedString {
+  const heading =
+    withNames.length > 0
+      ? html`<p class="filter"><span>Showing photos with ${joinNames(withNames)}</span></p>
+`
+      : '';
   const results = error
     ? html`<p class="empty">${error}</p>`
     : hits.length === 0
@@ -117,10 +128,10 @@ export function searchPage(
       : html`<div class="grid">
 ${hits.map(({ album, file, caption }) => {
   const full = path('view', album, file);
-  return html`<a class="item" href="${full}" data-full="${full}" data-download="${path('download', album, file)}"><img loading="lazy" src="${path('thumb', album, file)}" alt="${caption}" title="${caption}"><span class="album-name">${album}</span></a>
+  return html`<a class="item" href="${full}" data-full="${full}" data-download="${path('download', album, file)}"><img loading="lazy" src="${path('thumb', album, file)}" alt="${caption || file}"${caption ? html` title="${caption}"` : ''}><span class="album-name">${album}</span></a>
 `;
 })}</div>`;
-  return layout('Search', email, html`${searchForm(query)}${results}`, { admin });
+  return layout('Search', email, html`${searchForm(query)}${heading}${results}`, { admin });
 }
 
 export function notFoundPage(): HtmlEscapedString {

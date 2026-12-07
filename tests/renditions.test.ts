@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import sharp from 'sharp';
-import { makeView, makeAiInput, isJpeg } from '../src/renditions.js';
+import { makeView, makeAiInput, makeFaceInput, isJpeg } from '../src/renditions.js';
 
 const jpeg = (width: number, height: number, orientation?: number) => {
   let s = sharp({ create: { width, height, channels: 3, background: 'red' } }).jpeg();
@@ -50,6 +50,22 @@ describe('makeAiInput', () => {
   });
   it('applies EXIF orientation', async () => {
     const meta = await sharp(await makeAiInput(await jpeg(400, 300, 6))).metadata();
+    expect(meta.width!).toBeLessThan(meta.height!);
+  });
+});
+
+describe('makeFaceInput', () => {
+  it('downsizes to 1920 long side JPEG', async () => {
+    const meta = await sharp(await makeFaceInput(await jpeg(4000, 3000))).metadata();
+    expect(meta.format).toBe('jpeg');
+    expect(meta.width).toBe(1920);
+    expect(meta.height).toBe(1440);
+  });
+  it('does not enlarge', async () => {
+    expect((await sharp(await makeFaceInput(await jpeg(600, 400))).metadata()).width).toBe(600);
+  });
+  it('applies EXIF orientation', async () => {
+    const meta = await sharp(await makeFaceInput(await jpeg(400, 300, 6))).metadata();
     expect(meta.width!).toBeLessThan(meta.height!);
   });
 });

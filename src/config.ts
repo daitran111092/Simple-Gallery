@@ -10,6 +10,8 @@ export interface Config {
   publicOrigin?: string;
   port: number;
   ai?: { anthropicApiKey: string; voyageApiKey: string; captionModel: string };
+  /** Face recognition (Rekognition); only with `ai`. */
+  faces?: { collection: string };
 }
 
 export function loadConfig(env: Record<string, string | undefined>): Config {
@@ -44,6 +46,11 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
       ? { anthropicApiKey, voyageApiKey, captionModel: env.AI_CAPTION_MODEL?.trim() || 'claude-haiku-5-5' }
       : undefined;
 
+  const faces =
+    ai && env.FACES_ENABLED?.trim().toLowerCase() === 'true'
+      ? { collection: env.FACES_COLLECTION?.trim() || 'gallery-faces' }
+      : undefined;
+
   return {
     awsRegion: env.AWS_REGION?.trim() || 'us-east-1',
     bucket,
@@ -59,5 +66,6 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     publicOrigin,
     port,
     ai,
+    faces,
   };
 }

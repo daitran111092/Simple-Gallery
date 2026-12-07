@@ -71,4 +71,13 @@ describe('loadConfig', () => {
     expect(loadConfig({ ...base, VOYAGE_API_KEY: 'v' }).ai).toBeUndefined();
     expect(loadConfig({ ...base, ANTHROPIC_API_KEY: '  ', VOYAGE_API_KEY: 'v' }).ai).toBeUndefined();
   });
+  it('sets faces config only when FACES_ENABLED is true and ai is set', () => {
+    const ai = { ANTHROPIC_API_KEY: 'a', VOYAGE_API_KEY: 'v' };
+    expect(loadConfig({ ...base, ...ai, FACES_ENABLED: 'true' }).faces).toEqual({ collection: 'gallery-faces' });
+    expect(loadConfig({ ...base, ...ai, FACES_ENABLED: ' TRUE ' }).faces).toEqual({ collection: 'gallery-faces' });
+    expect(loadConfig({ ...base, ...ai, FACES_ENABLED: 'true', FACES_COLLECTION: 'x' }).faces).toEqual({ collection: 'x' });
+    expect(loadConfig({ ...base, FACES_ENABLED: 'true' }).faces).toBeUndefined();
+    expect(loadConfig({ ...base, ...ai, FACES_ENABLED: '1' }).faces).toBeUndefined();
+    expect(loadConfig({ ...base, ...ai }).faces).toBeUndefined();
+  });
 });

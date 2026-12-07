@@ -21,6 +21,8 @@ Gallery ảnh riêng tư lấy ảnh từ S3. Server Node 22 + TypeScript (Hono,
 | `ANTHROPIC_API_KEY` | không | Bật tìm ảnh bằng AI (cần cả `VOYAGE_API_KEY`): Claude viết mô tả + tag cho từng ảnh. Xem [Tìm ảnh bằng AI](#tìm-ảnh-bằng-ai) |
 | `VOYAGE_API_KEY` | không | Voyage AI tạo embedding từ mô tả để tìm kiếm. Thiếu một trong hai key thì tính năng AI tắt |
 | `AI_CAPTION_MODEL` | không | Model viết mô tả, mặc định `claude-haiku-5-5` |
+| `FACES_ENABLED` | không | `true` để nhận diện khuôn mặt (Amazon Rekognition). Cần cả hai key AI ở trên. Xem [Nhận diện khuôn mặt](#nhận-diện-khuôn-mặt) |
+| `FACES_COLLECTION` | không | Tên Rekognition collection, mặc định `gallery-faces`; app tự tạo nếu chưa có |
 
 ## Cấu trúc trên S3
 
@@ -229,6 +231,44 @@ Khi có `ANTHROPIC_API_KEY` và `VOYAGE_API_KEY`, mỗi ảnh được Claude vi
 - **Voyage cần thêm phương thức thanh toán** vào tài khoản (200M token miễn phí vẫn được tính). Không có thì bị giới hạn 3 request/phút, quá chậm cho vài nghìn ảnh.
 - Chi phí: khoảng 0,85 USD cho 3000 ảnh với Haiku ở 1024px; embedding gần như nằm trong phần miễn phí.
 - Quyền riêng tư: bản thu nhỏ 1024px của ảnh được gửi tới Anthropic, đoạn mô tả (chữ) được gửi tới Voyage AI. Ảnh gốc không bao giờ được gửi đi.
+
+## Nhận diện khuôn mặt
+
+Bật bằng `FACES_ENABLED=true` (cùng `ANTHROPIC_API_KEY` và `VOYAGE_API_KEY`). Amazon Rekognition gom các khuôn mặt giống nhau thành "người"; collection `FACES_COLLECTION` (mặc định `gallery-faces`) được tạo tự động. Credentials AWS của app cần thêm policy bên dưới.
+
+- Server thiết lập khuôn mặt nền sau khi khởi động, không chặn việc phục vụ. Nếu thiết lập lỗi thì ghi log `faces off: setup failed` và tắt khuôn mặt cho tới lần khởi động sau; các tính năng còn lại không ảnh hưởng.
+- Trang album có hàng **People** (ảnh khuôn mặt, tên, số ảnh). Bấm vào một người để lọc album theo `?person=`.
+- Đặt/đổi tên bằng nút ✎: bất kỳ ai xem được album đều đổi được. Nếu tên trùng với người đã có trong album, app hỏi xác nhận trước khi **gộp** (ảnh của hai nhóm, ở mọi album, được coi là một người). Hai người cùng xuất hiện trong một ảnh thì không bao giờ bị gộp. Mỗi lần gộp được ghi trong `_ai/faces.json` để sửa tay khi cần.
+- Tìm kiếm hiểu tên người, trong các album bạn xem được. Truy vấn có dấu so khớp tên có dấu; truy vấn hoàn toàn không dấu so khớp không dấu.
+- `ai-index` cũng nhận diện khuôn mặt mặc định; `--retry-failed` thử lại các ảnh lỗi khuôn mặt; `--force` **không** nhận diện lại khuôn mặt (đã nhận diện thì giữ nguyên). `npm run import` nhận diện từ file trên máy.
+- Xóa ảnh hoặc album cũng xóa khuôn mặt tương ứng trên AWS.
+
+IAM policy `gallery-app-rekognition` (gắn cho IAM user của app):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "rekognition:DetectFaces",
+        "rekognition:CreateCollection",
+        "rekognition:DeleteCollection",
+        "rekognition:IndexFaces",
+        "rekognition:SearchFaces",
+        "rekognition:ListFaces",
+        "rekognition:DeleteFaces"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+- Chi phí: khoảng 0,001 USD cho mỗi lần gọi IndexFaces/SearchFaces, tổng khoảng 7-8 USD cho 3000 ảnh. Kiểm tra lại trên trang giá AWS Rekognition vì giá có thể đổi.
+- Quyền riêng tư: vector khuôn mặt được giữ lâu dài trong Rekognition collection của tài khoản AWS của chủ. Muốn xóa hoàn toàn: xóa collection, `_ai/faces.json` và thư mục `_faces/` trên S3.
+- Tài khoản AWS mới có giới hạn tốc độ Rekognition thấp; app gọi tuần tự và tự thử lại khi bị giới hạn nên có thể chậm.
 
 ## Docker
 

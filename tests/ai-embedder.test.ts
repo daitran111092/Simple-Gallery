@@ -75,6 +75,39 @@ describe('Embedder', () => {
     expect(sleeps).toEqual([7000]);
   });
 
+  it('caps Retry-After at 30000 ms', async () => {
+    const { fn } = fakeFetch([
+      { status: 429, body: { detail: 'rate' }, headers: { 'Retry-After': '3600' } },
+      { status: 200, body: okBody(1) },
+    ]);
+    const { e, sleeps } = mk(fn);
+    await e.embed(['a'], 'document');
+    expect(sleeps).toEqual([30000]);
+  });
+
+  it('throws EmbedError on a 200 with non-JSON body', async () => {
+    const fn = vi.fn(async () => new Response('<html>', { status: 200 })) as unknown as typeof fetch;
+    await expect(mk(fn).e.embed(['a'], 'document')).rejects.toBeInstanceOf(EmbedError);
+  });
+
+  it('throws EmbedError on a 200 without data', async () => {
+    const { fn } = fakeFetch([{ status: 200, body: { usage: {} } }]);
+    await expect(mk(fn).e.embed(['a'], 'document')).rejects.toBeInstanceOf(EmbedError);
+  });
+
+  it('throws EmbedError on a 200 with fewer items than inputs', async () => {
+    const { fn } = fakeFetch([{ status: 200, body: okBody(1) }]);
+    await expect(mk(fn).e.embed(['a', 'b'], 'document')).rejects.toBeInstanceOf(EmbedError);
+  });
+
+  it('retries network errors (timeouts) then fails with EmbedError', async () => {
+    const fn = vi.fn(async () => { throw new Error('timeout'); }) as unknown as typeof fetch;
+    const { e, sleeps } = mk(fn);
+    await expect(e.embed(['a'], 'document')).rejects.toBeInstanceOf(EmbedError);
+    expect(fn).toHaveBeenCalledTimes(5);
+    expect(sleeps).toHaveLength(4);
+  });
+
   it('throws EmbedError after maxAttempts of 500', async () => {
     const { fn, calls } = fakeFetch([{ status: 500, body: { detail: 'boom' } }]);
     const { e } = mk(fn);

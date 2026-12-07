@@ -46,16 +46,14 @@ export class Embedder {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.apiKey}` },
           body: JSON.stringify({ input, model: this.model, input_type: inputType }),
+          signal: AbortSignal.timeout(15000),
         });
       } catch (err) {
         lastError = `network error: ${err instanceof Error ? err.message : String(err)}`;
         await this.backoff(attempt, null);
         continue;
       }
-      if (res.ok) {
-        const json = (await res.json()) as { data: { embedding: number[]; index: number }[] };
-        return [...json.data].sort((a, b) => a.index - b.index).map((d) => Float32Array.from(d.embedding));
-      }
+      if (res.ok) return await parseVectors(res, input.length);
       const text = await res.text().catch(() => '');
       lastError = `HTTP ${res.status}: ${detail(text)}`;
       if (res.status !== 429 && res.status < 500) throw new EmbedError(`Voyage ${lastError}`);
@@ -67,7 +65,29 @@ export class Embedder {
   private async backoff(attempt: number, retryAfter: string | null): Promise<void> {
     if (attempt >= this.maxAttempts - 1) return; // no sleep before giving up
     const secs = retryAfter === null ? NaN : Number(retryAfter);
-    await this.sleep(Number.isFinite(secs) && secs >= 0 ? secs * 1000 : Math.min(30000, 1000 * 2 ** attempt));
+    await this.sleep(Math.min(30000, Number.isFinite(secs) && secs >= 0 ? secs * 1000 : 1000 * 2 ** attempt));
+  }
+}
+
+async function parseVectors(res: Response, expected: number): Promise<Float32Array[]> {
+  const invalid = () => new EmbedError('Voyage returned an invalid response');
+  let data: unknown;
+  try {
+    data = ((await res.json()) as { data?: unknown } | null)?.data;
+  } catch {
+    throw invalid();
+  }
+  if (!Array.isArray(data) || data.length !== expected) throw invalid();
+  try {
+    return (data as { embedding: number[]; index: number }[])
+      .slice()
+      .sort((a, b) => a.index - b.index)
+      .map((d) => {
+        if (!Array.isArray(d.embedding)) throw invalid();
+        return Float32Array.from(d.embedding);
+      });
+  } catch (err) {
+    throw err instanceof EmbedError ? err : invalid();
   }
 }
 

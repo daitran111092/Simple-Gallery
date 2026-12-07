@@ -173,6 +173,19 @@
     });
   }
 
+  // ---- Analyze unanalyzed photos ----
+  var analyzeBtn = document.getElementById('analyze-pending');
+  if (analyzeBtn && photosSection) {
+    analyzeBtn.addEventListener('click', function () {
+      if (analyzeBtn.disabled) return;
+      analyzeBtn.disabled = true;
+      api('POST', API + '/' + encodeURIComponent(photosSection.getAttribute('data-album')) + '/analyze')
+        .then(function (data) { showMessage('Queued ' + data.queued + (data.queued === 1 ? ' photo' : ' photos')); })
+        .catch(swallow)
+        .then(function () { analyzeBtn.disabled = false; });
+    });
+  }
+
   // ---- Upload ----
   var uploadSection = document.getElementById('upload');
   var fileInput = document.getElementById('file-input');

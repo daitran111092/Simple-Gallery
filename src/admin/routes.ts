@@ -2,6 +2,8 @@ import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { Config } from '../config.js';
 import type { Storage } from '../storage.js';
 import type { Processor } from '../processor.js';
+import type { Analyzer } from '../ai/analyzer.js';
+import type { AiIndex } from '../ai/index-store.js';
 import {
   grantViewer,
   isAdmin,
@@ -33,6 +35,8 @@ export interface AdminDeps {
   policies: { get(): Promise<Policy | null>; readForWrite(): Promise<PolicyRead> };
   editor: { update(m: (p: Policy) => Policy): Promise<EditResult> };
   processor: Pick<Processor, 'enqueue' | 'pending' | 'forget'>;
+  /** Present only when AI search is configured. */
+  ai?: { analyzer: Pick<Analyzer, 'missing' | 'enqueue'>; index: Pick<AiIndex, 'remove' | 'flush'> };
 }
 
 type Env = { Variables: { email: string } };
@@ -45,7 +49,7 @@ const MAX_UPLOAD_FILES = 50;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function adminRoutes(deps: AdminDeps): Hono<Env> {
-  const { cfg, storage, policies, processor } = deps;
+  const { cfg, storage, policies, processor, ai } = deps;
   const app = new Hono<Env>();
 
   /** Non-admins get the same 404 as an unknown page, before any S3 call. */
@@ -93,6 +97,18 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     console.error(err);
     return c.text('Internal Server Error', 500);
   });
+
+  /** Drops index entries after the S3 deletes succeeded; a failed flush must not fail the delete. */
+  const dropFromIndex = async (album: string, file?: string): Promise<void> => {
+    if (!ai) return;
+    try {
+      if (file === undefined) ai.index.remove(album);
+      else ai.index.remove(album, file);
+      await ai.index.flush();
+    } catch (err) {
+      console.error('ai index cleanup failed', err);
+    }
+  };
 
   const albumNotFound = (c: Context<Env>) => c.json({ error: 'Album not found' }, 404);
 
@@ -153,7 +169,8 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     const viewers = viewersOf(read.state === 'ok' ? read.policy : null, album);
     const files = await storage.listImages(album);
     const pending = (await processor.pending(album)).length;
-    return c.html(adminAlbumPage(c.var.email, album, viewers, files, banner(read), pending));
+    const unanalyzed = ai ? (await ai.analyzer.missing(album, files)).length : 0;
+    return c.html(adminAlbumPage(c.var.email, album, viewers, files, banner(read), pending, unanalyzed));
   });
 
   app.post('/api/albums/:album/viewers', async (c) => {
@@ -197,6 +214,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     ]);
     storage.invalidateImages(album);
     processor.forget(album, file);
+    await dropFromIndex(album, file);
     return c.json({});
   });
 
@@ -221,6 +239,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     storage.invalidateAlbums();
     storage.invalidateImages(album);
     processor.forget(album);
+    await dropFromIndex(album);
     return c.json({});
   });
 
@@ -294,6 +313,15 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
       files = requested;
     }
     return c.json({ queued: processor.enqueue(album, files) }, 202);
+  });
+
+  // Queues captioning + embedding of photos missing from the AI index; 404 when AI search is off.
+  app.post('/api/albums/:album/analyze', async (c) => {
+    if (!ai) return c.json({ error: 'Not found' }, 404);
+    const album = c.req.param('album');
+    if (!(await adminAlbum(album))) return albumNotFound(c);
+    const files = await ai.analyzer.missing(album, await storage.listImagesFresh(album));
+    return c.json({ queued: ai.analyzer.enqueue(album, files) }, 202);
   });
 
   app.post('/api/albums/:album/refresh', async (c) => {

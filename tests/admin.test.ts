@@ -32,6 +32,9 @@ function makeDeps(
     edit?: EditResult;
     accessFileKey?: string;
     pending?: string[];
+    ai?: boolean;
+    missing?: string[];
+    flushRejects?: boolean;
   } = {},
 ) {
   const log: string[] = [];
@@ -72,6 +75,15 @@ function makeDeps(
     enqueue: vi.fn((_album: string, files: string[]) => files.length),
     pending: vi.fn(async (_album: string) => opts.pending ?? []),
     forget: vi.fn((_album: string, _file?: string) => {}),
+    missing: vi.fn(async (_album: string, _files: string[]) => opts.missing ?? []),
+    aiEnqueue: vi.fn((_album: string, files: string[]) => files.length),
+    remove: vi.fn((_album: string, _file?: string) => {
+      log.push('remove');
+    }),
+    flush: vi.fn(async () => {
+      log.push('flush');
+      if (opts.flushRejects) throw new Error('flush boom');
+    }),
     update: vi.fn(async (m: (p: Policy) => Policy) => {
       log.push('update');
       mutated.policy = m(policy);
@@ -106,6 +118,14 @@ function makeDeps(
       policies: { get: async () => policy, readForWrite: spies.readForWrite },
       editor: { update: spies.update },
       processor: { enqueue: spies.enqueue, pending: spies.pending, forget: spies.forget },
+      ...(opts.ai
+        ? {
+            ai: {
+              analyzer: { missing: spies.missing, enqueue: spies.aiEnqueue },
+              index: { remove: spies.remove, flush: spies.flush },
+            },
+          }
+        : {}),
     },
   };
   return { deps, spies, listAlbums, log, mutated };
@@ -424,6 +444,79 @@ describe('GET /admin/a/:album pending', () => {
     const body = await (await app.request('/admin/a/al', { headers: hdr('t-admin') })).text();
     expect(body).not.toContain('not processed');
     expect(body).not.toContain('process-pending');
+  });
+});
+
+describe('GET /admin/a/:album unanalyzed', () => {
+  it('shows the unanalyzed count and analyze button', async () => {
+    const { deps, spies } = makeDeps({ ai: true, missing: ['a.jpg', 'b.png', 'c.jpg'] });
+    const body = await (await createApp(deps).request('/admin/a/al', { headers: hdr('t-admin') })).text();
+    expect(body).toContain('3 photos not analyzed yet');
+    expect(body).toContain('id="analyze-pending"');
+    expect(spies.missing).toHaveBeenCalledWith('al', ['a.jpg', 'b.png']);
+  });
+
+  it('shows nothing when ai is off', async () => {
+    const body = await (await createApp(makeDeps().deps).request('/admin/a/al', { headers: hdr('t-admin') })).text();
+    expect(body).not.toContain('not analyzed');
+    expect(body).not.toContain('analyze-pending');
+  });
+
+  it('shows nothing when none are missing', async () => {
+    const body = await (await createApp(makeDeps({ ai: true }).deps).request('/admin/a/al', { headers: hdr('t-admin') })).text();
+    expect(body).not.toContain('analyze-pending');
+  });
+});
+
+describe('POST analyze', () => {
+  it('enqueues the missing files → 202 with its count', async () => {
+    const { deps, spies } = makeDeps({ ai: true, missing: ['b.png'] });
+    const res = await createApp(deps).request('/admin/api/albums/al/analyze', post('t-admin', {}));
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ queued: 1 });
+    expect(spies.missing).toHaveBeenCalledWith('al', ['a.jpg', 'b.png']);
+    expect(spies.aiEnqueue).toHaveBeenCalledWith('al', ['b.png']);
+  });
+
+  it('ai undefined → 404', async () => {
+    const res = await createApp(makeDeps().deps).request('/admin/api/albums/al/analyze', post('t-admin', {}));
+    expect(res.status).toBe(404);
+  });
+
+  it('non-admin → 404, wrong origin → 403', async () => {
+    const { deps, spies } = makeDeps({ ai: true, missing: ['b.png'] });
+    const app = createApp(deps);
+    expect((await app.request('/admin/api/albums/al/analyze', post('t-alice', {}))).status).toBe(404);
+    const res = await app.request('/admin/api/albums/al/analyze', post('t-admin', {}, { Origin: 'https://evil.example' }));
+    expect(res.status).toBe(403);
+    expect(spies.aiEnqueue).not.toHaveBeenCalled();
+  });
+});
+
+describe('index cleanup on delete', () => {
+  it('delete photo removes the index entry after the S3 delete, then flushes', async () => {
+    const { deps, spies, log } = makeDeps({ ai: true });
+    const res = await createApp(deps).request('/admin/api/albums/al/photos/a.jpg', del('t-admin'));
+    expect(res.status).toBe(200);
+    expect(spies.remove).toHaveBeenCalledWith('al', 'a.jpg');
+    expect(log).toEqual(['deleteKeys', 'remove', 'flush']);
+  });
+
+  it('delete album removes the album from the index, then flushes', async () => {
+    const { deps, spies, log } = makeDeps({ ai: true });
+    const res = await createApp(deps).request('/admin/api/albums/al', del('t-admin', { confirm: 'al' }));
+    expect(res.status).toBe(200);
+    expect(spies.remove).toHaveBeenCalledWith('al');
+    expect(log.slice(-2)).toEqual(['remove', 'flush']);
+  });
+
+  it('a rejecting flush is logged and the delete still returns 200', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { deps } = makeDeps({ ai: true, flushRejects: true });
+    const res = await createApp(deps).request('/admin/api/albums/al/photos/a.jpg', del('t-admin'));
+    expect(res.status).toBe(200);
+    expect(err).toHaveBeenCalled();
+    err.mockRestore();
   });
 });
 

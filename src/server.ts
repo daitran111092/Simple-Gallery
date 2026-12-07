@@ -10,6 +10,7 @@ import { Processor } from './processor.js';
 import { createVerifier } from './auth.js';
 import { accessKey } from './keys.js';
 import { createApp } from './app.js';
+import type { AdminDeps } from './admin/routes.js';
 import { createCaptioner } from './ai/captioner.js';
 import { Embedder } from './ai/embedder.js';
 import { AiIndex } from './ai/index-store.js';
@@ -31,12 +32,14 @@ const thumbnailer = new Thumbnailer(storage, cfg, imageLimit);
 // Declared before the Processor so its onProcessed hook can reach the Analyzer built after it.
 let analyzer: Analyzer | undefined;
 let searcher: Searcher | undefined;
+let ai: AdminDeps['ai'];
 const processor = new Processor(storage, cfg, imageLimit, (a, f) => analyzer?.enqueue(a, [f]));
 if (cfg.ai) {
   const embedder = new Embedder(cfg.ai.voyageApiKey);
   const index = new AiIndex(storage, cfg, { captionModel: cfg.ai.captionModel });
   analyzer = new Analyzer({ captioner: createCaptioner(cfg.ai), embedder, index, storage, processor, cfg });
   searcher = new Searcher({ embedder, index });
+  ai = { analyzer, index };
 }
 const verify = createVerifier({ teamDomain: cfg.cfTeamDomain, aud: cfg.cfAccessAud });
 
@@ -48,7 +51,7 @@ const app = createApp({
   processor,
   verify,
   search: searcher,
-  admin: { storage, policies, editor: policyEditor, processor },
+  admin: { storage, policies, editor: policyEditor, processor, ai },
 });
 
 serve({ fetch: app.fetch, port: cfg.port }, (info) => {

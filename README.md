@@ -239,7 +239,7 @@ Bật bằng `FACES_ENABLED=true` (cùng `ANTHROPIC_API_KEY` và `VOYAGE_API_KEY
 - Server thiết lập khuôn mặt nền sau khi khởi động, không chặn việc phục vụ. Nếu thiết lập lỗi thì ghi log `faces off: setup failed` và tắt khuôn mặt cho tới lần khởi động sau; các tính năng còn lại không ảnh hưởng.
 - Trang album có hàng **People** (ảnh khuôn mặt, tên, số ảnh). Bấm vào một người để lọc album theo `?person=`.
 - Đặt/đổi tên bằng nút ✎: bất kỳ ai xem được album đều đổi được. Nếu tên trùng với người đã có trong album, app hỏi xác nhận trước khi **gộp** (ảnh của hai nhóm, ở mọi album, được coi là một người). Hai người cùng xuất hiện trong một ảnh thì không bao giờ bị gộp. Mỗi lần gộp được ghi trong `_ai/faces.json` để sửa tay khi cần.
-- Tìm kiếm hiểu tên người, trong các album bạn xem được. Truy vấn có dấu so khớp tên có dấu; truy vấn hoàn toàn không dấu so khớp không dấu.
+- Tìm kiếm hiểu tên người, trong các album bạn xem được. Truy vấn có dấu so khớp tên có dấu; truy vấn hoàn toàn không dấu so khớp không dấu. Một tên không dấu khớp nhiều người (ví dụ `mon` với Mon và Món) thì hiện ảnh của bất kỳ ai trong số đó.
 - `ai-index` cũng nhận diện khuôn mặt mặc định; `--retry-failed` thử lại các ảnh lỗi khuôn mặt; `--force` **không** nhận diện lại khuôn mặt (đã nhận diện thì giữ nguyên). `npm run import` nhận diện từ file trên máy.
 - Xóa ảnh hoặc album cũng xóa khuôn mặt tương ứng trên AWS.
 
@@ -267,7 +267,7 @@ IAM policy `gallery-app-rekognition` (gắn cho IAM user của app):
 ```
 
 - Chi phí: khoảng 0,001 USD cho mỗi lần gọi IndexFaces/SearchFaces, tổng khoảng 7-8 USD cho 3000 ảnh. Kiểm tra lại trên trang giá AWS Rekognition vì giá có thể đổi.
-- Quyền riêng tư: vector khuôn mặt được giữ lâu dài trong Rekognition collection của tài khoản AWS của chủ. Muốn xóa hoàn toàn: xóa collection, `_ai/faces.json` và thư mục `_faces/` trên S3.
+- Quyền riêng tư: vector khuôn mặt được giữ lâu dài trong Rekognition collection của tài khoản AWS của chủ. Muốn xóa hoàn toàn: xóa collection, `_ai/faces.json` và thư mục `_faces/` trên S3. Việc kiểm tra "hai người cùng xuất hiện trong một ảnh" (khi gộp) xét ảnh ở **mọi** album, nên có thể cho người đặt tên biết hai người trong album của họ từng xuất hiện cùng nhau ở một album khác (không lộ tên hay ảnh nào).
 - Tài khoản AWS mới có giới hạn tốc độ Rekognition thấp; app gọi tuần tự và tự thử lại khi bị giới hạn nên có thể chậm.
 
 ## Docker

@@ -36,6 +36,8 @@ function makeDeps(
     missing?: string[];
     flushRejects?: boolean;
     missingRejects?: boolean;
+    faces?: boolean;
+    deleteFacesRejects?: boolean;
   } = {},
 ) {
   const log: string[] = [];
@@ -88,6 +90,23 @@ function makeDeps(
       log.push('flush');
       if (opts.flushRejects) throw new Error('flush boom');
     }),
+    faceIdsOf: vi.fn(async (_album: string, file?: string) => {
+      log.push('faceIdsOf');
+      return file === undefined ? ['f1', 'f2', 'f3'] : [`${file}-1`, `${file}-2`];
+    }),
+    removePhoto: vi.fn((_album: string, _file: string) => {
+      log.push('removePhoto');
+    }),
+    removeAlbum: vi.fn((_album: string) => {
+      log.push('removeAlbum');
+    }),
+    faceFlush: vi.fn(async () => {
+      log.push('faceFlush');
+    }),
+    deleteFaces: vi.fn(async (_ids: string[]) => {
+      log.push('deleteFaces');
+      if (opts.deleteFacesRejects) throw new Error('rek boom');
+    }),
     update: vi.fn(async (m: (p: Policy) => Policy) => {
       log.push('update');
       mutated.policy = m(policy);
@@ -128,6 +147,19 @@ function makeDeps(
               analyzer: { missing: spies.missing, enqueue: spies.aiEnqueue },
               index: { remove: spies.remove, flush: spies.flush },
             },
+          }
+        : {}),
+      ...(opts.faces
+        ? {
+            faces: () => ({
+              store: {
+                faceIdsOf: spies.faceIdsOf,
+                removePhoto: spies.removePhoto,
+                removeAlbum: spies.removeAlbum,
+                flush: spies.faceFlush,
+              },
+              recognizer: { deleteFaces: spies.deleteFaces },
+            }),
           }
         : {}),
     },
@@ -534,6 +566,102 @@ describe('index cleanup on delete', () => {
     expect(res.status).toBe(200);
     expect(err).toHaveBeenCalled();
     err.mockRestore();
+  });
+});
+
+describe('face cleanup', () => {
+  const FACE_STEPS = ['faceIdsOf', 'removePhoto', 'faceFlush', 'deleteFaces'];
+  const f = (name: string) => ({ name, size: 1024, type: 'image/jpeg' });
+
+  it('delete photo: ids read, record removed, flushed, then Rekognition faces deleted', async () => {
+    const { deps, spies, log } = makeDeps({ faces: true });
+    const res = await createApp(deps).request('/admin/api/albums/al/photos/a.jpg', del('t-admin'));
+    expect(res.status).toBe(200);
+    expect(spies.faceIdsOf).toHaveBeenCalledWith('al', 'a.jpg');
+    expect(spies.removePhoto).toHaveBeenCalledWith('al', 'a.jpg');
+    expect(spies.deleteFaces).toHaveBeenCalledWith(['a.jpg-1', 'a.jpg-2']);
+    expect(log).toEqual(['deleteKeys', ...FACE_STEPS]);
+  });
+
+  it('delete album: removeAlbum, flush, then deleteFaces of every face in the album', async () => {
+    const { deps, spies, log } = makeDeps({ faces: true });
+    const res = await createApp(deps).request('/admin/api/albums/al', del('t-admin', { confirm: 'al' }));
+    expect(res.status).toBe(200);
+    expect(spies.faceIdsOf).toHaveBeenCalledWith('al');
+    expect(spies.removeAlbum).toHaveBeenCalledWith('al');
+    expect(spies.deleteFaces).toHaveBeenCalledWith(['f1', 'f2', 'f3']);
+    expect(log.slice(-4)).toEqual(['faceIdsOf', 'removeAlbum', 'faceFlush', 'deleteFaces']);
+  });
+
+  it('a failing deleteFaces is logged and the delete still returns 200', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { deps } = makeDeps({ faces: true, deleteFacesRejects: true });
+    const res = await createApp(deps).request('/admin/api/albums/al/photos/a.jpg', del('t-admin'));
+    expect(res.status).toBe(200);
+    expect(err).toHaveBeenCalled();
+    err.mockRestore();
+  });
+
+  it('faces accessor returning undefined (not attached yet): nothing called, delete 200', async () => {
+    const { deps, spies } = makeDeps({ faces: true });
+    deps.admin!.faces = () => undefined;
+    const app = createApp(deps);
+    expect((await app.request('/admin/api/albums/al/photos/a.jpg', del('t-admin'))).status).toBe(200);
+    expect((await app.request('/admin/api/albums/al', del('t-admin', { confirm: 'al' }))).status).toBe(200);
+    expect(spies.faceIdsOf).not.toHaveBeenCalled();
+    expect(spies.deleteFaces).not.toHaveBeenCalled();
+  });
+
+  it('faces not configured: nothing called', async () => {
+    const { deps, spies } = makeDeps();
+    expect((await createApp(deps).request('/admin/api/albums/al/photos/a.jpg', del('t-admin'))).status).toBe(200);
+    expect(spies.faceIdsOf).not.toHaveBeenCalled();
+  });
+
+  it('the accessor is read at request time (faces attached after startup)', async () => {
+    const { deps, spies } = makeDeps({ faces: true });
+    const attached = deps.admin!.faces!;
+    let current: ReturnType<typeof attached> = undefined;
+    deps.admin!.faces = () => current;
+    const app = createApp(deps);
+    await app.request('/admin/api/albums/al/photos/a.jpg', del('t-admin'));
+    expect(spies.deleteFaces).not.toHaveBeenCalled();
+    current = attached();
+    await app.request('/admin/api/albums/al/photos/b.png', del('t-admin'));
+    expect(spies.deleteFaces).toHaveBeenCalledWith(['b.png-1', 'b.png-2']);
+  });
+
+  it('upload presign: stale faces of each accepted name are cleaned (fire-and-forget)', async () => {
+    const { deps, spies } = makeDeps({ faces: true });
+    const res = await createApp(deps).request(
+      '/admin/api/albums/al/uploads',
+      post('t-admin', { files: [f('new.jpg'), f('a.jpg'), f('two.jpg')] }),
+    );
+    expect(res.status).toBe(200);
+    await vi.waitFor(() => expect(spies.deleteFaces).toHaveBeenCalledTimes(2));
+    expect(spies.removePhoto.mock.calls).toEqual([
+      ['al', 'new.jpg'],
+      ['al', 'two.jpg'],
+    ]);
+    expect(spies.deleteFaces).toHaveBeenCalledWith(['new.jpg-1', 'new.jpg-2']);
+  });
+
+  it('upload presign: a failing cleanup is logged, the upload still succeeds', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { deps } = makeDeps({ faces: true, deleteFacesRejects: true });
+    const res = await createApp(deps).request('/admin/api/albums/al/uploads', post('t-admin', { files: [f('new.jpg')] }));
+    expect(res.status).toBe(200);
+    await vi.waitFor(() => expect(err).toHaveBeenCalled());
+    err.mockRestore();
+  });
+
+  it('upload presign: nothing accepted or no faces → no face calls', async () => {
+    const a = makeDeps({ faces: true });
+    await createApp(a.deps).request('/admin/api/albums/al/uploads', post('t-admin', { files: [f('a.jpg')] }));
+    expect(a.spies.faceIdsOf).not.toHaveBeenCalled();
+    const b = makeDeps();
+    await createApp(b.deps).request('/admin/api/albums/al/uploads', post('t-admin', { files: [f('new.jpg')] }));
+    expect(b.spies.faceIdsOf).not.toHaveBeenCalled();
   });
 });
 

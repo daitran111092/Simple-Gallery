@@ -4,6 +4,9 @@ import type { Storage } from '../storage.js';
 import type { Processor } from '../processor.js';
 import type { Analyzer } from '../ai/analyzer.js';
 import type { AiIndex } from '../ai/index-store.js';
+import type { FaceStore } from '../faces/face-store.js';
+import type { FaceRecognizer } from '../faces/recognizer.js';
+import { clearFacesOf } from '../faces/setup.js';
 import {
   grantViewer,
   isAdmin,
@@ -37,6 +40,16 @@ export interface AdminDeps {
   processor: Pick<Processor, 'enqueue' | 'pending' | 'forget'>;
   /** Present only when AI search is configured. */
   ai?: { analyzer: Pick<Analyzer, 'missing' | 'enqueue'>; index: Pick<AiIndex, 'remove' | 'flush'> };
+  /**
+   * Late-bound: faces attach in the background after the server starts, so this is read per request
+   * (undefined while not attached or when faces are off).
+   */
+  faces?: () =>
+    | {
+        store: Pick<FaceStore, 'faceIdsOf' | 'removePhoto' | 'removeAlbum' | 'flush'>;
+        recognizer: Pick<FaceRecognizer, 'deleteFaces'>;
+      }
+    | undefined;
 }
 
 type Env = { Variables: { email: string } };
@@ -107,6 +120,17 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
       await ai.index.flush();
     } catch (err) {
       console.error('ai index cleanup failed', err);
+    }
+  };
+
+  /** Removes face records + Rekognition faces of a photo (or album); never throws: a failure is logged. */
+  const dropFaces = async (album: string, file?: string): Promise<void> => {
+    const faces = deps.faces?.();
+    if (!faces) return;
+    try {
+      await clearFacesOf(faces, album, file);
+    } catch (err) {
+      console.error('face cleanup failed', err);
     }
   };
 
@@ -225,6 +249,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     storage.invalidateImages(album);
     processor.forget(album, file);
     await dropFromIndex(album, file);
+    await dropFaces(album, file);
     return c.json({});
   });
 
@@ -250,6 +275,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     storage.invalidateImages(album);
     processor.forget(album);
     await dropFromIndex(album);
+    await dropFaces(album);
     return c.json({});
   });
 
@@ -305,6 +331,10 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     if (ai && accepted.length > 0) {
       for (const name of accepted) ai.index.remove(album, name);
       ai.index.flush().catch((err) => console.error('ai index cleanup after upload failed', err));
+    }
+    // ...and its face records, whose faces the new photo must not inherit (fire-and-forget, logged).
+    if (accepted.length > 0 && deps.faces?.()) {
+      void Promise.all(accepted.map((name) => dropFaces(album, name)));
     }
     return c.json({ results });
   });

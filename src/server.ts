@@ -34,6 +34,8 @@ const thumbnailer = new Thumbnailer(storage, cfg, imageLimit);
 let analyzer: Analyzer | undefined;
 let searcher: Searcher | undefined;
 let ai: AdminDeps['ai'];
+// Set once the background face setup succeeds; the admin routes read it per request.
+let faces: Awaited<ReturnType<typeof createFaces>>;
 const processor = new Processor(storage, cfg, imageLimit, (a, f) => analyzer?.enqueue(a, [f]));
 if (cfg.ai) {
   const embedder = new Embedder(cfg.ai.voyageApiKey);
@@ -52,7 +54,7 @@ const app = createApp({
   processor,
   verify,
   search: searcher,
-  admin: { storage, policies, editor: policyEditor, processor, ai },
+  admin: { storage, policies, editor: policyEditor, processor, ai, faces: () => faces },
 });
 
 serve({ fetch: app.fetch, port: cfg.port }, (info) => {
@@ -64,8 +66,11 @@ serve({ fetch: app.fetch, port: cfg.port }, (info) => {
 if (analyzer) {
   const a = analyzer;
   createFaces(storage, cfg)
-    .then((faces) => {
-      if (faces) a.setFaces(faces);
+    .then((created) => {
+      if (created) {
+        faces = created;
+        a.setFaces(created);
+      }
     })
     .catch((err) => console.error('faces off: setup failed:', err));
 }

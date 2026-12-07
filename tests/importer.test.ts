@@ -373,6 +373,34 @@ describe('importFolder with analyze', () => {
     expect(sum.analyzed).toBe(1);
   });
 
+  it('clearStale runs for a NEW original before analysis, never for an existing one', async () => {
+    const a = await jpeg();
+    const order: string[] = [];
+    const an = { ...fakeAnalyze(), clearStale: vi.fn(async (_album: string, _file: string) => void order.push('clear')) };
+    an.run.mockImplementation(async () => (order.push('run'), 'ok' as const));
+    const st = fakeStorage();
+    await runWith(st, fakeFs({ 'a.jpg': a }), an);
+    expect(an.clearStale).toHaveBeenCalledWith('Trip', 'a.jpg');
+    expect(order).toEqual(['clear', 'run']);
+
+    const an2 = { ...fakeAnalyze(), clearStale: vi.fn(async () => {}) };
+    const st2 = fakeStorage({ 'root/Trip/a.jpg': { body: a, storageClass: 'GLACIER_IR' } }, ['Trip']);
+    await runWith(st2, fakeFs({ 'a.jpg': a }), an2);
+    expect(an2.clearStale).not.toHaveBeenCalled();
+  });
+
+  it('a failing clearStale is logged and the photo is still imported and analyzed', async () => {
+    const a = await jpeg();
+    const lines: string[] = [];
+    const an = { ...fakeAnalyze(), clearStale: vi.fn(async () => { throw new Error('rek down'); }) };
+    const sum = await runWith(fakeStorage(), fakeFs({ 'a.jpg': a }), an, (l) => lines.push(l));
+    expect(sum.uploaded).toBe(1);
+    expect(sum.failed).toEqual([]);
+    expect(an.run).toHaveBeenCalled();
+    expect(sum.analyzed).toBe(1);
+    expect(lines.some((l) => l.includes('rek down'))).toBe(true);
+  });
+
   it('a failing final flush: the summary says the analyses were NOT saved', async () => {
     const st = fakeStorage();
     const fs = fakeFs({ 'a.jpg': await jpeg() });

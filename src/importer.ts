@@ -26,6 +26,11 @@ export interface ImportAnalyze {
   /** `force`: the original is new this run, so analysis recorded under its name is stale and redone. */
   run(album: string, file: string, image: Buffer, opts: { force: boolean }): Promise<'ok' | 'failed'>;
   flush(): Promise<void>;
+  /**
+   * Removes face records (and Rekognition faces) left under this name by an earlier photo; called before
+   * analysis of an original uploaded this run, so the new photo gets fresh faces. Failures are logged only.
+   */
+  clearStale?(album: string, file: string): Promise<void>;
 }
 
 /** The AI index is rewritten whole on each flush (~16 MB at 3000 photos), so flush only this often. */
@@ -190,6 +195,13 @@ export async function importFolder(opts: {
 
   /** Never throws: an analysis problem is reported in analysisFailed, the import result stands. */
   async function analyzeOne(name: string, local: () => Promise<Buffer>, isNew: boolean): Promise<void> {
+    if (isNew && analyze!.clearStale) {
+      try {
+        await analyze!.clearStale(album, name);
+      } catch (err) {
+        log(`${name}: stale face cleanup FAILED: ${(err as Error).message}`);
+      }
+    }
     try {
       if (!isNew && (await analyze!.has(album, name))) return;
       const result = await analyze!.run(album, name, await local(), { force: isNew });

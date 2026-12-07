@@ -13,7 +13,7 @@ import { Analyzer } from '../src/ai/analyzer.js';
 import { createCaptioner } from '../src/ai/captioner.js';
 import { Embedder } from '../src/ai/embedder.js';
 import { AiIndex } from '../src/ai/index-store.js';
-import { createFaces, flushAll } from '../src/faces/setup.js';
+import { clearFacesOf, createFaces, flushAll } from '../src/faces/setup.js';
 
 const [dir, album] = process.argv.slice(2);
 if (!dir || !album) {
@@ -49,6 +49,7 @@ if (cfg.ai) {
     has: (a, f) => analyzer.isComplete(a, f),
     run: (a, f, image, opts) => analyzer.analyzeBuffer(a, f, image, opts),
     flush: () => flushAll(index, faces),
+    clearStale: faces && (async (a, f) => clearFacesOf(faces, a, f)),
   };
 } else {
   console.log('analysis off (ANTHROPIC_API_KEY / VOYAGE_API_KEY not set)');

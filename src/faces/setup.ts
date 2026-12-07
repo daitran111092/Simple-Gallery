@@ -42,3 +42,22 @@ export async function flushAll(
   if (i.status === 'rejected') throw i.reason;
   if (s.status === 'rejected') throw s.reason;
 }
+
+/**
+ * Drops the face records of one photo (or a whole album when `file` is omitted), flushes the store, then
+ * deletes the Rekognition faces. Ids are read first, and deleted only after the store no longer lists them.
+ */
+export async function clearFacesOf(
+  faces: {
+    store: Pick<FaceStore, 'faceIdsOf' | 'removePhoto' | 'removeAlbum' | 'flush'>;
+    recognizer: Pick<FaceRecognizer, 'deleteFaces'>;
+  },
+  album: string,
+  file?: string,
+): Promise<void> {
+  const ids = file === undefined ? await faces.store.faceIdsOf(album) : await faces.store.faceIdsOf(album, file);
+  if (file === undefined) faces.store.removeAlbum(album);
+  else faces.store.removePhoto(album, file);
+  await faces.store.flush();
+  await faces.recognizer.deleteFaces(ids);
+}

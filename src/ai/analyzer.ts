@@ -2,8 +2,10 @@ import pLimit from 'p-limit';
 import type { Config } from '../config.js';
 import { isImageFile, isSafeName, originalKey, viewKey } from '../keys.js';
 import type { Processor } from '../processor.js';
-import { isJpeg, makeAiInput } from '../renditions.js';
+import { isJpeg, makeAiInput, makeFaceInput } from '../renditions.js';
 import type { Storage } from '../storage.js';
+import type { FaceStore } from '../faces/face-store.js';
+import type { FaceRecognizer } from '../faces/recognizer.js';
 import { CaptionError, type Captioner } from './captioner.js';
 import type { Embedder } from './embedder.js';
 import type { AiIndex } from './index-store.js';
@@ -16,9 +18,23 @@ export type AnalyzerDeps = {
   processor: Pick<Processor, 'ensureView'>;
   cfg: Config;
   concurrency?: number;
+  /** Face step; absent when face recognition is off. */
+  faces?: { recognizer: Pick<FaceRecognizer, 'recognize'>; store: FaceStore };
 };
 
+/**
+ * Which steps count as missing: by default those with neither a result nor a failure recorded;
+ * `retryFailed` adds failed ones; `force` re-runs the caption step even when done (never a done face step).
+ */
 export type MissingOptions = { retryFailed?: boolean; force?: boolean };
+
+type Steps = { caption: boolean; faces: boolean };
+
+/** Rekognition errors that retrying the same image cannot fix; the face step is then recorded as failed. */
+const PERMANENT_FACE_ERRORS = new Set(['InvalidImageFormatException', 'ImageTooLargeException', 'InvalidParameterException']);
+
+const pending = (status: string | undefined, retryFailed: boolean | undefined): boolean =>
+  status === undefined || (status === 'failed' && !!retryFailed);
 
 /** Arguments of scripts/ai-index.ts: `[album] [--retry-failed] [--force]`, flags in any position. */
 export function parseAiIndexArgs(argv: readonly string[]): { album: string | undefined; retryFailed: boolean; force: boolean } {
@@ -35,7 +51,10 @@ export function parseAiIndexArgs(argv: readonly string[]): { album: string | und
   return { album, retryFailed, force };
 }
 
-/** Captions and embeds photos into the AI index; on the server it runs as a background queue. */
+/**
+ * Captions and embeds photos into the AI index and, with `faces`, recognizes their faces;
+ * each step runs only when missing. On the server it runs as a background queue.
+ */
 export class Analyzer {
   private readonly limit: ReturnType<typeof pLimit>;
   /** `album/file` queued or in flight. */
@@ -45,8 +64,88 @@ export class Analyzer {
     this.limit = pLimit(deps.concurrency ?? 2);
   }
 
-  /** Caption + embed a local or fetched image; upserts on success, markFailed on CaptionError or decode error; rethrows other errors. */
-  async analyzeBuffer(album: string, file: string, image: Buffer): Promise<'ok' | 'failed'> {
+  /**
+   * Runs the missing steps (see MissingOptions) on a local or fetched image. 'ok' when every step that ran
+   * succeeded (also when none ran), 'failed' when a step recorded a failure; other errors are rethrown
+   * after nothing was recorded for the step that threw.
+   */
+  async analyzeBuffer(album: string, file: string, image: Buffer, opts: MissingOptions = {}): Promise<'ok' | 'failed'> {
+    return this.runSteps(album, file, image, await this.steps(album, file, opts));
+  }
+
+  /** Server source: JPG → ensureView then the view; other formats → the original. Never reads a JPG original. */
+  async analyzeStored(album: string, file: string, opts: MissingOptions = {}): Promise<'ok' | 'failed' | 'skipped'> {
+    const { storage, processor, cfg } = this.deps;
+    const steps = await this.steps(album, file, opts);
+    if (!steps.caption && !steps.faces) return 'skipped';
+    let key: string;
+    if (isJpeg(file)) {
+      if (!(await processor.ensureView(album, file))) return 'skipped';
+      key = viewKey(cfg, album, file);
+    } else {
+      key = originalKey(cfg, album, file);
+    }
+    const image = await storage.getBuffer(key);
+    if (!image) {
+      console.warn(`analyze: ${key} missing, skipped`);
+      return 'skipped';
+    }
+    return this.runSteps(album, file, image, steps);
+  }
+
+  /** Image files of the album (given list) with at least one missing step (see MissingOptions). */
+  async missing(album: string, files: string[], opts: MissingOptions = {}): Promise<string[]> {
+    const out: string[] = [];
+    for (const file of files) {
+      if (!isImageFile(file)) continue;
+      const steps = await this.steps(album, file, opts);
+      if (steps.caption || steps.faces) out.push(file);
+    }
+    return out;
+  }
+
+  /** True when no step is missing (a recorded failure counts as done). */
+  async isComplete(album: string, file: string): Promise<boolean> {
+    const steps = await this.steps(album, file, {});
+    return !steps.caption && !steps.faces;
+  }
+
+  /** Fire-and-forget, deduped; flushes the index and face store when the queue drains; never throws. Returns number queued. */
+  enqueue(album: string, files: string[]): number {
+    let n = 0;
+    for (const file of files) {
+      if (!isSafeName(album) || !isSafeName(file) || !isImageFile(file)) continue;
+      const id = `${album}/${file}`;
+      if (this.queued.has(id)) continue;
+      this.queued.add(id);
+      n++;
+      void this.limit(() => this.analyzeStored(album, file))
+        .catch((err) => console.error(`analyze: failed for ${id}:`, err))
+        .finally(() => {
+          this.queued.delete(id);
+          if (this.queued.size === 0) this.flushQuietly();
+        });
+    }
+    return n;
+  }
+
+  private async steps(album: string, file: string, opts: MissingOptions): Promise<Steps> {
+    const { index, faces } = this.deps;
+    return {
+      caption: !!opts.force || pending(await index.status(album, file), opts.retryFailed),
+      faces: !!faces && pending(await faces.store.status(album, file), opts.retryFailed),
+    };
+  }
+
+  private async runSteps(album: string, file: string, image: Buffer, steps: Steps): Promise<'ok' | 'failed'> {
+    let failed = false;
+    if (steps.caption && (await this.captionStep(album, file, image)) === 'failed') failed = true;
+    if (steps.faces && (await this.faceStep(album, file, image)) === 'failed') failed = true;
+    return failed ? 'failed' : 'ok';
+  }
+
+  /** Caption + embed; upserts on success, markFailed on CaptionError or decode error; rethrows other errors. */
+  private async captionStep(album: string, file: string, image: Buffer): Promise<'ok' | 'failed'> {
     const { captioner, embedder, index } = this.deps;
     let input: Buffer;
     try {
@@ -68,62 +167,28 @@ export class Analyzer {
     return 'ok';
   }
 
-  /** Server source: JPG → ensureView then the view; other formats → the original. Never reads a JPG original. */
-  async analyzeStored(album: string, file: string): Promise<'ok' | 'failed' | 'skipped'> {
-    const { storage, processor, cfg } = this.deps;
-    let key: string;
-    if (isJpeg(file)) {
-      if (!(await processor.ensureView(album, file))) return 'skipped';
-      key = viewKey(cfg, album, file);
-    } else {
-      key = originalKey(cfg, album, file);
-    }
-    const image = await storage.getBuffer(key);
-    if (!image) {
-      console.warn(`analyze: ${key} missing, skipped`);
-      return 'skipped';
-    }
-    return this.analyzeBuffer(album, file, image);
-  }
-
   /**
-   * Image files of the album (given list) to analyze: by default those the index has neither an entry
-   * nor a failure for; `retryFailed` adds those with only a failure; `force` returns every image file.
+   * Recognize faces (the recognizer records the photo itself); markFailed on a decode error or a
+   * permanent Rekognition error; rethrows other errors (throttling etc.) with nothing recorded.
    */
-  async missing(album: string, files: string[], opts: MissingOptions = {}): Promise<string[]> {
-    const out: string[] = [];
-    for (const file of files) {
-      if (!isImageFile(file)) continue;
-      if (opts.force) {
-        out.push(file);
-        continue;
+  private async faceStep(album: string, file: string, image: Buffer): Promise<'ok' | 'failed'> {
+    const { recognizer, store } = this.deps.faces!;
+    let input: Buffer;
+    try {
+      input = await makeFaceInput(image);
+    } catch (err) {
+      return this.failFaces(store, album, file, `cannot decode: ${(err as Error).message}`);
+    }
+    try {
+      await recognizer.recognize(album, file, input);
+    } catch (err) {
+      const name = (err as { name?: unknown })?.name;
+      if (typeof name === 'string' && PERMANENT_FACE_ERRORS.has(name)) {
+        return this.failFaces(store, album, file, `${name}: ${(err as Error).message}`);
       }
-      const status = await this.deps.index.status(album, file);
-      if (status === undefined || (status === 'failed' && opts.retryFailed)) out.push(file);
+      throw err;
     }
-    return out;
-  }
-
-  /** Fire-and-forget, deduped; flushes the index when the queue drains; never throws. Returns number queued. */
-  enqueue(album: string, files: string[]): number {
-    let n = 0;
-    for (const file of files) {
-      if (!isSafeName(album) || !isSafeName(file) || !isImageFile(file)) continue;
-      const id = `${album}/${file}`;
-      if (this.queued.has(id)) continue;
-      this.queued.add(id);
-      n++;
-      void this.limit(async () => {
-        if (await this.deps.index.has(album, file)) return;
-        await this.analyzeStored(album, file);
-      })
-        .catch((err) => console.error(`analyze: failed for ${id}:`, err))
-        .finally(() => {
-          this.queued.delete(id);
-          if (this.queued.size === 0) this.flushQuietly();
-        });
-    }
-    return n;
+    return 'ok';
   }
 
   private fail(album: string, file: string, reason: string): 'failed' {
@@ -132,7 +197,14 @@ export class Analyzer {
     return 'failed';
   }
 
+  private failFaces(store: FaceStore, album: string, file: string, reason: string): 'failed' {
+    console.warn(`analyze: ${album}/${file} faces failed: ${reason}`);
+    store.markFailed(album, file, reason);
+    return 'failed';
+  }
+
   private flushQuietly(): void {
     this.deps.index.flush().catch((err) => console.error('analyze: AI index flush failed:', err));
+    this.deps.faces?.store.flush().catch((err) => console.error('analyze: face store flush failed:', err));
   }
 }

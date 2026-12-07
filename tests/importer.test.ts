@@ -2,6 +2,10 @@ import { describe, it, expect, vi } from 'vitest';
 import sharp from 'sharp';
 import { importFolder } from '../src/importer.js';
 import type { Config } from '../src/config.js';
+import { Analyzer } from '../src/ai/analyzer.js';
+import { AiIndex } from '../src/ai/index-store.js';
+import { FaceStore } from '../src/faces/face-store.js';
+import { fakeDocStorage } from './helpers/fake-doc-storage.js';
 
 const cfg = { rootPrefix: 'root/' } as Config;
 const DIR = '/media/card';
@@ -250,7 +254,7 @@ describe('importFolder', () => {
 function fakeAnalyze(done: string[] = [], result: (file: string) => Promise<'ok' | 'failed'> = async () => 'ok') {
   const analyzed = new Set(done);
   const has = vi.fn(async (_album: string, file: string) => analyzed.has(file));
-  const run = vi.fn(async (_album: string, file: string, _image: Buffer) => {
+  const run = vi.fn(async (_album: string, file: string, _image: Buffer, _opts: { force: boolean }) => {
     const r = await result(file);
     analyzed.add(file);
     return r;
@@ -276,7 +280,7 @@ describe('importFolder with analyze', () => {
     const an = fakeAnalyze();
     const sum = await runWith(st, fs, an);
     expect(an.run).toHaveBeenCalledTimes(1);
-    expect(an.run).toHaveBeenCalledWith('Trip', 'a.jpg', a);
+    expect(an.run).toHaveBeenCalledWith('Trip', 'a.jpg', a, { force: true });
     expect(an.run.mock.invocationCallOrder[0]).toBeGreaterThan(st.uploadFile.mock.invocationCallOrder[0]!);
     expect(fs.readFile).toHaveBeenCalledTimes(1);
     expect(sum.analyzed).toBe(1);
@@ -296,7 +300,7 @@ describe('importFolder with analyze', () => {
     expect(st.uploadFile).not.toHaveBeenCalled();
     expect(st.put).not.toHaveBeenCalled();
     expect(st.archiveInPlace).not.toHaveBeenCalled();
-    expect(an.run).toHaveBeenCalledWith('Trip', 'a.jpg', a);
+    expect(an.run).toHaveBeenCalledWith('Trip', 'a.jpg', a, { force: false });
     expect(sum.analyzed).toBe(1);
     expect(sum.skipped).toBe(1);
   });
@@ -364,7 +368,7 @@ describe('importFolder with analyze', () => {
     const an = fakeAnalyze(['a.jpg']);
     const sum = await runWith(st, fs, an);
     expect(sum.uploaded).toBe(1);
-    expect(an.run).toHaveBeenCalledWith('Trip', 'a.jpg', a);
+    expect(an.run).toHaveBeenCalledWith('Trip', 'a.jpg', a, { force: true });
     expect(sum.analyzed).toBe(1);
   });
 
@@ -418,5 +422,53 @@ describe('importFolder with analyze', () => {
     const runsBefore = an.run.mock.invocationCallOrder.filter((o) => o < firstFlush).length;
     expect(runsBefore).toBeGreaterThanOrEqual(100);
     expect(runsBefore).toBeLessThan(120);
+  });
+});
+
+describe('importFolder with the Analyzer (as scripts/import.ts wires it)', () => {
+  it('an up-to-date file with its caption done but faces missing is analyzed (faces only)', async () => {
+    const a = await jpeg();
+    const st = fakeStorage();
+    const fs = fakeFs({ 'a.jpg': a });
+    await run(st, fs);
+
+    const index = new AiIndex(fakeDocStorage('root/_ai/index.json').storage, cfg);
+    index.upsert('Trip', 'a.jpg', { caption: 'c', tags: [], embedding: new Float32Array(1024) });
+    const store = new FaceStore(fakeDocStorage('root/_ai/faces.json').storage, cfg);
+    const captioner = { caption: vi.fn(async () => ({ caption: 'x', tags: [] })) };
+    const recognizer = {
+      recognize: vi.fn(async (album: string, file: string, _image: Buffer) => {
+        store.recordPhoto(album, file, []);
+        return [];
+      }),
+    };
+    const analyzer = new Analyzer({
+      captioner,
+      embedder: { embed: vi.fn(async (t: string[]) => t.map(() => new Float32Array(1024))) },
+      index,
+      storage: { getBuffer: vi.fn(async () => null) },
+      processor: { ensureView: async () => false },
+      cfg,
+      faces: { recognizer, store },
+    });
+    const sum = await importFolder({
+      dir: DIR,
+      album: 'Trip',
+      storage: st,
+      cfg,
+      ...fs,
+      log: () => {},
+      analyze: {
+        has: (al, f) => analyzer.isComplete(al, f),
+        run: (al, f, image, opts) => analyzer.analyzeBuffer(al, f, image, opts),
+        flush: async () => {
+          await Promise.all([index.flush(), store.flush()]);
+        },
+      },
+    });
+    expect(sum.analyzed).toBe(1);
+    expect(captioner.caption).not.toHaveBeenCalled();
+    expect(recognizer.recognize).toHaveBeenCalledTimes(1);
+    expect(await store.status('Trip', 'a.jpg')).toBe('done');
   });
 });

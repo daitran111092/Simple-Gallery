@@ -19,10 +19,12 @@ export interface ImportSummary {
   analysisFailed: string[];
 }
 
-/** AI analysis hook (Analyzer + AiIndex), run on the local file once its storage steps succeeded. */
+/** AI analysis hook (Analyzer + AiIndex + FaceStore), run on the local file once its storage steps succeeded. */
 export interface ImportAnalyze {
+  /** True when nothing is left to analyze for the photo (Analyzer.isComplete). */
   has(album: string, file: string): Promise<boolean>;
-  run(album: string, file: string, image: Buffer): Promise<'ok' | 'failed'>;
+  /** `force`: the original is new this run, so analysis recorded under its name is stale and redone. */
+  run(album: string, file: string, image: Buffer, opts: { force: boolean }): Promise<'ok' | 'failed'>;
   flush(): Promise<void>;
 }
 
@@ -54,8 +56,9 @@ async function fileSizeOf(p: string): Promise<number> {
  * in place, different-size ones are reported as conflicts and left alone. Missing views/thumbs are
  * rendered from the local file. The local file is only read when an upload, rendition or analysis needs it.
  * With `analyze`, every file whose storage steps succeeded (including ones already up to date) and that
- * the AI index does not know yet is analyzed from the local file (an original uploaded by this run is always
- * analyzed, replacing any stale record under its name); analysis problems never fail the import.
+ * still has an analysis step missing (caption or faces) is analyzed from the local file (an original uploaded
+ * by this run is always analyzed, its caption redone to replace any stale record under its name); analysis
+ * problems never fail the import.
  */
 export async function importFolder(opts: {
   dir: string;
@@ -167,7 +170,7 @@ export async function importFolder(opts: {
     }
 
     // A freshly uploaded original replaces whatever the index recorded under this name (e.g. a deleted
-    // photo's caption), so analyze it regardless of has(); the upsert overwrites the old record.
+    // photo's caption), so analyze it regardless of has() and force the caption; the upsert overwrites the old record.
     if (analyze) await analyzeOne(name, local, !existing);
   }
 
@@ -189,7 +192,7 @@ export async function importFolder(opts: {
   async function analyzeOne(name: string, local: () => Promise<Buffer>, isNew: boolean): Promise<void> {
     try {
       if (!isNew && (await analyze!.has(album, name))) return;
-      const result = await analyze!.run(album, name, await local());
+      const result = await analyze!.run(album, name, await local(), { force: isNew });
       if (result === 'ok') {
         summary.analyzed++;
         log(`${name}: analyzed`);

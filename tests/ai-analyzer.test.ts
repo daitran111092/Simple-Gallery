@@ -4,6 +4,8 @@ import { Analyzer, parseAiIndexArgs } from '../src/ai/analyzer.js';
 import { CaptionError } from '../src/ai/captioner.js';
 import { AiIndex, type IndexStorage } from '../src/ai/index-store.js';
 import type { Config } from '../src/config.js';
+import { FaceStore, type FaceRecord } from '../src/faces/face-store.js';
+import { fakeDocStorage } from './helpers/fake-doc-storage.js';
 
 const cfg = { rootPrefix: '' } as Config;
 
@@ -44,6 +46,38 @@ async function setup(files: Record<string, Buffer> = {}, concurrency?: number) {
   const processor = { ensureView: vi.fn(async (_a: string, _f: string) => true) };
   const analyzer = new Analyzer({ captioner, embedder, index, storage, processor, cfg, concurrency });
   return { index, captioner, embedder, storage, processor, analyzer };
+}
+
+const rekError = (name: string) => Object.assign(new Error(`${name} happened`), { name });
+
+/** setup() plus a face step: a real FaceStore and a fake recognizer that records like FaceRecognizer does. */
+async function setupFaces(files: Record<string, Buffer> = {}, concurrency?: number) {
+  const index = new AiIndex(fakeIndexStorage(), cfg);
+  const captioner = { caption: vi.fn(async (_img: Buffer, hint: string) => ({ caption: `ảnh ${hint}`, tags: ['a'] })) };
+  const embedder = {
+    embed: vi.fn(async (texts: string[], _t: 'document' | 'query') => texts.map(() => vec([1]))),
+  };
+  const storage = { getBuffer: vi.fn(async (k: string) => files[k] ?? null) };
+  const processor = { ensureView: vi.fn(async (_a: string, _f: string) => true) };
+  const store = new FaceStore(fakeDocStorage('_ai/faces.json').storage, cfg);
+  const faces: FaceRecord[] = [{ faceId: 'f1', personId: 'p1', confidence: 99, box: { l: 0, t: 0, w: 0.1, h: 0.1 } }];
+  const recognizer = {
+    recognize: vi.fn(async (album: string, file: string, _image: Buffer) => {
+      store.recordPhoto(album, file, faces);
+      return faces;
+    }),
+  };
+  const analyzer = new Analyzer({
+    captioner,
+    embedder,
+    index,
+    storage,
+    processor,
+    cfg,
+    concurrency,
+    faces: { recognizer, store },
+  });
+  return { index, captioner, embedder, storage, processor, store, recognizer, analyzer };
 }
 
 afterEach(() => {
@@ -199,6 +233,111 @@ describe('Analyzer.missing', () => {
       'b.jpg',
       'c.png',
     ]);
+  });
+});
+
+describe('Analyzer face step', () => {
+  const view = () =>
+    sharp({ create: { width: 2560, height: 1707, channels: 3, background: 'green' } }).jpeg().toBuffer();
+
+  it('analyzeStored: recognizes a 1920px image made from the view, never the original; flushes the store on drain', async () => {
+    const s = await setupFaces({ '_views/al/a.jpg': await view(), 'al/a.jpg': await jpeg() });
+    expect(await s.analyzer.analyzeStored('al', 'a.jpg')).toBe('ok');
+    expect(s.storage.getBuffer).not.toHaveBeenCalledWith('al/a.jpg');
+    expect(s.recognizer.recognize).toHaveBeenCalledTimes(1);
+    const [album, file, image] = s.recognizer.recognize.mock.calls[0]!;
+    expect([album, file]).toEqual(['al', 'a.jpg']);
+    const meta = await sharp(image).metadata();
+    expect([meta.format, meta.width]).toEqual(['jpeg', 1920]);
+    expect(await s.store.status('al', 'a.jpg')).toBe('done');
+    expect(s.captioner.caption).toHaveBeenCalledTimes(1);
+
+    const indexFlush = vi.spyOn(s.index, 'flush');
+    const storeFlush = vi.spyOn(s.store, 'flush');
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    s.analyzer.enqueue('al', ['b.jpg']); // missing view → skipped, still drains
+    await vi.waitFor(() => expect(storeFlush).toHaveBeenCalledTimes(1));
+    expect(indexFlush).toHaveBeenCalledTimes(1);
+  });
+
+  it('caption done, faces missing → only the face step runs; both done → nothing runs', async () => {
+    const s = await setupFaces({ '_views/al/a.jpg': await view() });
+    s.index.upsert('al', 'a.jpg', { caption: 'c', tags: [], embedding: vec([1]) });
+    expect(await s.analyzer.missing('al', ['a.jpg'])).toEqual(['a.jpg']);
+    expect(await s.analyzer.isComplete('al', 'a.jpg')).toBe(false);
+    expect(await s.analyzer.analyzeStored('al', 'a.jpg')).toBe('ok');
+    expect(s.captioner.caption).not.toHaveBeenCalled();
+    expect(s.recognizer.recognize).toHaveBeenCalledTimes(1);
+    expect(await s.analyzer.missing('al', ['a.jpg'])).toEqual([]);
+    expect(await s.analyzer.isComplete('al', 'a.jpg')).toBe(true);
+
+    s.storage.getBuffer.mockClear();
+    expect(await s.analyzer.analyzeStored('al', 'a.jpg')).toBe('skipped');
+    expect(await s.analyzer.analyzeBuffer('al', 'a.jpg', await jpeg())).toBe('ok');
+    expect(s.storage.getBuffer).not.toHaveBeenCalled();
+    expect(s.captioner.caption).not.toHaveBeenCalled();
+    expect(s.recognizer.recognize).toHaveBeenCalledTimes(1);
+  });
+
+  it('faces done, caption missing → only the caption step runs', async () => {
+    const s = await setupFaces();
+    s.store.recordPhoto('al', 'a.jpg', []);
+    expect(await s.analyzer.missing('al', ['a.jpg'])).toEqual(['a.jpg']);
+    expect(await s.analyzer.analyzeBuffer('al', 'a.jpg', await jpeg())).toBe('ok');
+    expect(s.captioner.caption).toHaveBeenCalledTimes(1);
+    expect(s.recognizer.recognize).not.toHaveBeenCalled();
+  });
+
+  it('a throttling error is not recorded and propagates; the queue keeps going', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const s = await setupFaces({ '_views/al/a.jpg': await jpeg(), '_views/al/b.jpg': await jpeg() }, 1);
+    s.recognizer.recognize.mockRejectedValueOnce(rekError('ThrottlingException'));
+    await expect(s.analyzer.analyzeBuffer('al', 'a.jpg', await jpeg())).rejects.toThrow('ThrottlingException');
+    expect(await s.store.status('al', 'a.jpg')).toBeUndefined();
+
+    s.recognizer.recognize.mockRejectedValueOnce(rekError('ThrottlingException'));
+    const storeFlush = vi.spyOn(s.store, 'flush');
+    expect(s.analyzer.enqueue('al', ['a.jpg', 'b.jpg'])).toBe(2);
+    await vi.waitFor(() => expect(storeFlush).toHaveBeenCalledTimes(1));
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(String(error.mock.calls[0]![0])).toContain('al/a.jpg');
+    expect(await s.store.status('al', 'a.jpg')).toBeUndefined();
+    expect(await s.store.status('al', 'b.jpg')).toBe('done');
+    expect(await s.analyzer.missing('al', ['a.jpg', 'b.jpg'])).toEqual(['a.jpg']);
+  });
+
+  it.each(['InvalidImageFormatException', 'ImageTooLargeException', 'InvalidParameterException'])(
+    '%s → markFailed, result failed',
+    async (name) => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const s = await setupFaces();
+      s.recognizer.recognize.mockRejectedValueOnce(rekError(name));
+      expect(await s.analyzer.analyzeBuffer('al', 'a.jpg', await jpeg())).toBe('failed');
+      expect(await s.store.status('al', 'a.jpg')).toBe('failed');
+      expect(await s.index.status('al', 'a.jpg')).toBe('entry');
+    },
+  );
+
+  it('retryFailed re-includes a face failure; force alone does not, and never re-includes done faces', async () => {
+    const s = await setupFaces();
+    s.index.upsert('al', 'a.jpg', { caption: 'c', tags: [], embedding: vec([1]) });
+    s.index.upsert('al', 'b.jpg', { caption: 'c', tags: [], embedding: vec([1]) });
+    s.store.markFailed('al', 'a.jpg', 'InvalidImageFormatException');
+    s.store.recordPhoto('al', 'b.jpg', []);
+    expect(await s.analyzer.missing('al', ['a.jpg', 'b.jpg'])).toEqual([]);
+    expect(await s.analyzer.missing('al', ['a.jpg', 'b.jpg'], { retryFailed: true })).toEqual(['a.jpg']);
+    expect(await s.analyzer.missing('al', ['a.jpg', 'b.jpg'], { force: true })).toEqual(['a.jpg', 'b.jpg']);
+
+    // force re-captions but leaves a done (or failed, without retryFailed) face step alone
+    expect(await s.analyzer.analyzeBuffer('al', 'b.jpg', await jpeg(), { force: true })).toBe('ok');
+    expect(await s.analyzer.analyzeBuffer('al', 'a.jpg', await jpeg(), { force: true })).toBe('ok');
+    expect(s.captioner.caption).toHaveBeenCalledTimes(2);
+    expect(s.recognizer.recognize).not.toHaveBeenCalled();
+
+    expect(await s.analyzer.analyzeBuffer('al', 'a.jpg', await jpeg(), { retryFailed: true })).toBe('ok');
+    expect(s.captioner.caption).toHaveBeenCalledTimes(2);
+    expect(s.recognizer.recognize).toHaveBeenCalledTimes(1);
+    expect(await s.store.status('al', 'a.jpg')).toBe('done');
   });
 });
 

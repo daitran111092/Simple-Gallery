@@ -551,6 +551,17 @@ describe('album page people', () => {
     expect(body).toContain('<script src="/static/people.js" defer></script>');
   });
 
+  it('ignores faces of photos no longer listed (deleted outside the app)', async () => {
+    const { app, store } = await withFaces();
+    store.recordPhoto('al', 'gone.jpg', [face('f9', 'p5'), face('f8', 'p1')]);
+    const body = await (await app.request('/a/al', alice)).text();
+    expect(body).not.toContain('person=p5');
+    expect(body).not.toContain('/face/f9');
+    expect(body).toContain('href="/a/al?person=p1"');
+    expect(body).toContain('<span class="count">2</span>');
+    expect(body).not.toContain('<span class="count">3</span>');
+  });
+
   it('escapes names', async () => {
     const { app, store } = await withFaces();
     store.setName('al', 'p1', '<b>x</b>');

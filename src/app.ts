@@ -172,7 +172,7 @@ export function createApp(deps: Deps): Hono<Env> {
     const faces = deps.faces?.();
     if (faces) {
       try {
-        people = await faces.store.peopleInAlbum(album);
+        people = await faces.store.peopleInAlbum(album, files); // live listing: skips photos deleted outside the app
       } catch (err) {
         console.error(`people lookup failed for ${album}`, err);
       }

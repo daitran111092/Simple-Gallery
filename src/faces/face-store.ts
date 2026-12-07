@@ -198,11 +198,13 @@ function applyOp(d: Doc, op: Op): boolean {
     case 'remove':
       return applyRemove(d, op);
     case 'name': {
+      // The person may have been merged away (possibly by another writer) since the rename was queued.
+      const personId = resolvePerson(d, op.personId);
       let names = d.names.get(op.album);
-      if (op.name === undefined) return names?.delete(op.personId) ?? false;
-      if (names?.get(op.personId) === op.name) return false;
+      if (op.name === undefined) return names?.delete(personId) ?? false;
+      if (names?.get(personId) === op.name) return false;
       if (!names) d.names.set(op.album, (names = new Map()));
-      names.set(op.personId, op.name);
+      names.set(personId, op.name);
       return true;
     }
     case 'merge':
@@ -277,12 +279,16 @@ export class FaceStore {
     return f && { personId: f.personId, album: f.album, file: f.file };
   }
 
-  /** Persons with a face in the album, most photos first; name and cover (largest face) from this album only. */
-  async peopleInAlbum(album: string): Promise<Person[]> {
+  /**
+   * Persons with a face in the album, most photos first; name and cover (largest face) from this album only.
+   * With `files` (the album's live listing), photos not in it (e.g. deleted outside the app) are ignored.
+   */
+  async peopleInAlbum(album: string, files?: readonly string[]): Promise<Person[]> {
     const d = await this.doc.current();
+    const listed = files && new Set(files);
     const byPerson = new Map<string, { files: Set<string>; cover: string; coverArea: number }>();
     for (const [id, f] of d.faces) {
-      if (f.album !== album) continue;
+      if (f.album !== album || (listed && !listed.has(f.file))) continue;
       const p = byPerson.get(f.personId);
       if (!p) {
         byPerson.set(f.personId, { files: new Set([f.file]), cover: id, coverArea: area(f.box) });

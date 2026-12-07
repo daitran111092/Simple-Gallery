@@ -79,6 +79,19 @@ describe('FaceStore', () => {
     expect(await s.personIdsInPhoto('A', 'none.jpg')).toEqual([]);
   });
 
+  it('peopleInAlbum with a file list counts and picks covers among those files only', async () => {
+    const s = new FaceStore(fakeDocStorage(KEY).storage, cfg);
+    s.recordPhoto('A', '1.jpg', [face('f1', 'p1', 0.1), face('f2', 'p2', 0.1)]);
+    s.recordPhoto('A', '2.jpg', [face('f3', 'p1', 0.5)]); // deleted outside the app
+    s.recordPhoto('A', 'gone.jpg', [face('f4', 'p3', 0.1)]); // deleted outside the app
+    expect(await s.peopleInAlbum('A', ['1.jpg', 'new.jpg'])).toEqual([
+      { personId: 'p1', name: undefined, photos: 1, coverFaceId: 'f1' },
+      { personId: 'p2', name: undefined, photos: 1, coverFaceId: 'f2' },
+    ]);
+    expect((await s.peopleInAlbum('A')).map((p) => p.personId)).toEqual(['p1', 'p2', 'p3']);
+    expect(await s.peopleInAlbum('A', [])).toEqual([]);
+  });
+
   it('counts a person once per photo even with two faces in it', async () => {
     const s = new FaceStore(fakeDocStorage(KEY).storage, cfg);
     s.recordPhoto('A', '1.jpg', [face('f1', 'p1', 0.1), face('f2', 'p1', 0.2)]);
@@ -244,6 +257,26 @@ describe('FaceStore', () => {
       await a.flush();
       await b.flush();
       expect(fs.json().faces.f3.personId).toBe('p2');
+    });
+
+    it('a rename replayed after another writer\'s merge lands on the surviving person', async () => {
+      const fs = fakeDocStorage(KEY);
+      const seed = new FaceStore(fs.storage, cfg);
+      seed.recordPhoto('A', '1.jpg', [face('f1', 'p1')]);
+      seed.recordPhoto('A', '2.jpg', [face('f2', 'p2')]);
+      await seed.flush();
+      const a = new FaceStore(fs.storage, cfg);
+      const b = new FaceStore(fs.storage, cfg);
+      await a.status('A', '1.jpg');
+      await b.status('A', '1.jpg');
+      a.setName('A', 'p1', 'Mon'); // a still sees p1
+      b.merge('p1', 'p2', 'A', 'bob@x');
+      await b.flush();
+      await a.flush(); // conflicts; the rename is re-applied after the merge
+      expect(fs.json().names).toEqual({ A: { p2: 'Mon' } });
+      expect(await new FaceStore(fs.storage, cfg).peopleInAlbum('A')).toEqual([
+        { personId: 'p2', name: 'Mon', photos: 2, coverFaceId: 'f1' },
+      ]);
     });
 
     it('resolves a person through merge history in order, including a merge back', async () => {

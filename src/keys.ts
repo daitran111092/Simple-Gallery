@@ -34,3 +34,4 @@ export const viewKey = (cfg: Config, album: string, file: string): string =>
 export const viewsPrefix = (cfg: Config, album: string): string => `${cfg.rootPrefix}_views/${album}/`;
 export const thumbsPrefix = (cfg: Config, album: string): string => `${cfg.rootPrefix}_thumbs/${album}/`;
 export const accessKey = (cfg: Config): string => `${cfg.rootPrefix}${cfg.accessFileKey}`;
+export const aiIndexKey = (cfg: Config): string => `${cfg.rootPrefix}_ai/index.json`;

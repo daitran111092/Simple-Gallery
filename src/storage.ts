@@ -20,6 +20,11 @@ function isNotFound(err: unknown): boolean {
   return e?.name === 'NoSuchKey' || e?.$metadata?.httpStatusCode === 404;
 }
 
+function isNotModified(err: unknown): boolean {
+  const e = err as { name?: string; $metadata?: { httpStatusCode?: number } };
+  return e?.name === 'NotModified' || e?.$metadata?.httpStatusCode === 304;
+}
+
 /** A conditional write lost: the If-Match/If-None-Match precondition failed or raced another write. */
 function isPreconditionConflict(err: unknown): boolean {
   const e = err as { name?: string; $metadata?: { httpStatusCode?: number } };
@@ -213,6 +218,22 @@ export class Storage {
       if (!res.Body) return null;
       return { text: await res.Body.transformToString('utf8'), etag: res.ETag ?? '' };
     } catch (err) {
+      if (isNotFound(err)) return null;
+      throw err;
+    }
+  };
+
+  /** Conditional GET: `'unchanged'` when the object still has `etag` (304), null when missing. */
+  readTextIfChanged = async (
+    key: string,
+    etag: string,
+  ): Promise<{ text: string; etag: string } | 'unchanged' | null> => {
+    try {
+      const res = await this.s3.send(new GetObjectCommand({ Bucket: this.cfg.bucket, Key: key, IfNoneMatch: etag }));
+      if (!res.Body) return null;
+      return { text: await res.Body.transformToString('utf8'), etag: res.ETag ?? '' };
+    } catch (err) {
+      if (isNotModified(err)) return 'unchanged';
       if (isNotFound(err)) return null;
       throw err;
     }

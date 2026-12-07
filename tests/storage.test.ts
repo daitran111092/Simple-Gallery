@@ -179,6 +179,23 @@ describe('Storage admin methods', () => {
     expect(await st().readTextWithEtag('k')).toBeNull();
   });
 
+  it('readTextIfChanged sends IfNoneMatch; 304 → unchanged, 404 → null, else text + etag', async () => {
+    mock.on(GetObjectCommand).rejectsOnce(
+      Object.assign(new Error('Not Modified'), { name: 'NotModified', $metadata: { httpStatusCode: 304 } }),
+    );
+    expect(await st().readTextIfChanged('k', '"abc"')).toBe('unchanged');
+    expect(mock.commandCalls(GetObjectCommand)[0]!.args[0].input).toMatchObject({ Key: 'k', IfNoneMatch: '"abc"' });
+    mock.on(GetObjectCommand).resolves({
+      Body: { transformToString: async () => 'new', transformToByteArray: async () => new Uint8Array() } as never,
+      ETag: '"def"',
+    });
+    expect(await st().readTextIfChanged('k', '"abc"')).toEqual({ text: 'new', etag: '"def"' });
+    mock.on(GetObjectCommand).rejects(new NoSuchKey({ message: 'x', $metadata: {} }));
+    expect(await st().readTextIfChanged('k', '"abc"')).toBeNull();
+    mock.on(GetObjectCommand).rejects(Object.assign(new Error('x'), { $metadata: { httpStatusCode: 500 } }));
+    await expect(st().readTextIfChanged('k', '"abc"')).rejects.toThrow();
+  });
+
   it('putConditional sends conditions and maps conflicts', async () => {
     mock.on(PutObjectCommand).resolves({});
     expect(await st().putConditional('k', 'b', 'text/yaml', { ifMatch: '"abc"' })).toBe('ok');

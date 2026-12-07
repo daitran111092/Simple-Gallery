@@ -1,6 +1,6 @@
 const MAX_NAME_LENGTH = 50;
 const CONNECTORS = new Set(['và', 'với', 'and', 'with']);
-const WORD = /[\p{L}\p{N}]+/gu;
+const WORD = /[\p{L}\p{M}\p{N}]+/gu;
 
 /** Trimmed name; undefined for empty (= remove); null when invalid. */
 export function cleanName(raw: string): string | undefined | null {
@@ -77,12 +77,13 @@ export function findNames(
     const n = group.accented.length;
     let first = -1;
     for (let i = 0; i + n <= tokens.length; i++) {
-      let ok = true;
-      for (let k = 0; k < n && ok; k++) {
-        ok =
-          accentedTokens[i + k] === group.accented[k] ||
-          (accentless[i + k] && plainTokens[i + k] === group.plain[k]);
+      let exact = true;
+      let plain = true;
+      for (let k = 0; k < n; k++) {
+        if (accentedTokens[i + k] !== group.accented[k]) exact = false;
+        if (!accentless[i + k] || plainTokens[i + k] !== group.plain[k]) plain = false;
       }
+      const ok = exact || plain;
       if (!ok) continue;
       const span = `${i}-${n}`;
       let free = true;

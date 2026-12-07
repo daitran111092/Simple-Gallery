@@ -74,3 +74,23 @@ describe('findNames', () => {
     expect(findNames('Đức with x', m).rest).toBe('x');
   });
 });
+
+describe('findNames span rules', () => {
+  it('applies the unaccented fallback per span, not per token', () => {
+    const m = new Map([['Mình Quân', new Set(['x'])]]);
+    expect(findNames('Mình quan', m).matches).toEqual([]);
+    expect(ids(findNames('minh quan', m))).toEqual(['Mình Quân']);
+    expect(ids(findNames('Mình Quân', m))).toEqual(['Mình Quân']);
+  });
+  it('reports a repeated name once and removes every occurrence', () => {
+    const r = findNames('Mon đi chơi với Mon', names);
+    expect(ids(r)).toEqual(['Mon']);
+    expect(r.rest).toBe('đi chơi');
+  });
+  it('lets distinct names share an identical span', () => {
+    const m = new Map([['Mon', new Set(['a'])], ['Món', new Set(['b'])]]);
+    const r = findNames('mon kem', m);
+    expect(ids(r).sort()).toEqual(['Mon', 'Món']);
+    expect(r.rest).toBe('kem');
+  });
+});

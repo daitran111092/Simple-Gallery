@@ -11,10 +11,12 @@ import { isJpeg } from './renditions.js';
 import { albumListPage, albumPage, notFoundPage, searchPage } from './views.js';
 import type { Searcher } from './ai/searcher.js';
 import { adminRoutes, type AdminDeps } from './admin/routes.js';
+import type { FaceStore } from './faces/face-store.js';
+import { peopleRoutes } from './faces/people-routes.js';
 
 export interface Deps {
   cfg: Config;
-  storage: Pick<Storage, 'listAlbums' | 'listImages' | 'presignGet'>;
+  storage: Pick<Storage, 'listAlbums' | 'listImages' | 'presignGet' | 'getBuffer'>;
   policies: { get(): Promise<Policy | null> };
   thumbnailer: { getOrCreate(album: string, file: string): Promise<Buffer | null> };
   processor: Pick<Processor, 'ensureView'>;
@@ -22,6 +24,8 @@ export interface Deps {
   admin: Omit<AdminDeps, 'cfg'>;
   /** AI photo search; undefined when AI is off. */
   search?: Pick<Searcher, 'search'>;
+  /** Faces attach late (background setup): read per request; undefined while off. */
+  faces?: () => { store: FaceStore } | undefined;
 }
 
 type Env = { Variables: { email: string } };
@@ -161,6 +165,8 @@ export function createApp(deps: Deps): Hono<Env> {
     if (!(await guard(c.var.email, album, file))) return notFound(c);
     return c.redirect(await storage.presignGet(originalKey(cfg, album, file), 600, file), 302);
   });
+
+  app.route('/', peopleRoutes({ cfg, storage, policies, faces: deps.faces, guard }));
 
   app.route('/admin', adminRoutes({ cfg, ...deps.admin }));
 

@@ -118,7 +118,7 @@ function makeDeps(
   const listAlbums = vi.fn(async () => Object.keys(images));
   const deps: Deps = {
     cfg,
-    storage: { listAlbums, listImages: spies.listImages, presignGet: async (k) => k },
+    storage: { listAlbums, listImages: spies.listImages, presignGet: async (k) => k, getBuffer: async () => null },
     policies: { get: async () => policy },
     thumbnailer: { getOrCreate: async () => null },
     verify: async (token) => {

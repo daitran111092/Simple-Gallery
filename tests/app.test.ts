@@ -43,6 +43,7 @@ function makeDeps(overrides: { thumb?: Buffer | null; view?: boolean } = {}) {
       listAlbums: async () => Object.keys(images),
       listImages,
       presignGet,
+      getBuffer: async () => null,
     },
     policies: { get: async () => policy },
     thumbnailer: { getOrCreate },

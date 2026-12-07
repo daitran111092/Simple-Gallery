@@ -74,6 +74,16 @@ export function canView(
   return allowedAlbums(policy, email, [album], fallbackAdmins).length > 0;
 }
 
+/** Who may name/merge people in an album. The one place to change when edit rights split from view rights. */
+export function canEditPeople(
+  policy: Policy | null,
+  email: string,
+  album: string,
+  fallbackAdmins: string[],
+): boolean {
+  return canView(policy, email, album, fallbackAdmins);
+}
+
 export function isAdmin(policy: Policy | null, email: string, fallbackAdmins: string[]): boolean {
   const e = email.toLowerCase();
   if (policy === null) return fallbackAdmins.some((a) => a.toLowerCase() === e);

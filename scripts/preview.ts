@@ -68,6 +68,7 @@ const storage = {
   deleteKeys: async () => {},
   deletePrefix: async () => 0,
   presignUpload: async () => ({ url: '/preview-upload', fields: {} }),
+  getBuffer: async (_key: string): Promise<Buffer | null> => null,
 };
 
 const app = createApp({

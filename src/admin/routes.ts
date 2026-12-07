@@ -19,6 +19,7 @@ import {
 import type { EditResult } from '../policy-editor.js';
 import { accessKey, albumPrefix, isAlbumName, isImageFile, isValidNewAlbumName, isSafeName, originalKey, thumbKey, thumbsPrefix, viewKey, viewsPrefix } from '../keys.js';
 import { notFoundPage } from '../views.js';
+import { requireSameOrigin } from '../same-origin.js';
 import { adminAlbumPage, adminListPage } from './views.js';
 
 export interface AdminDeps {
@@ -69,17 +70,6 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
   const requireAdmin: MiddlewareHandler<Env> = async (c, next) => {
     if (!isAdmin(await policies.get(), c.var.email, cfg.adminEmails)) {
       return c.html(notFoundPage(), 404);
-    }
-    await next();
-  };
-
-  /** CSRF: every non-GET/HEAD request must be JSON from exactly PUBLIC_ORIGIN. */
-  const requireSameOrigin: MiddlewareHandler<Env> = async (c, next) => {
-    if (c.req.method === 'GET' || c.req.method === 'HEAD') return next();
-    const type = (c.req.header('Content-Type') ?? '').split(';')[0]!.trim().toLowerCase();
-    const origin = c.req.header('Origin');
-    if (!cfg.publicOrigin || origin !== cfg.publicOrigin || type !== 'application/json') {
-      return c.json({ error: 'Forbidden' }, 403);
     }
     await next();
   };
@@ -156,7 +146,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     c.header('Content-Security-Policy', "frame-ancestors 'none'");
   });
   app.use('*', requireAdmin);
-  app.use('*', requireSameOrigin);
+  app.use('*', requireSameOrigin(cfg));
 
   app.get('/', async (c) => {
     const read = await policies.readForWrite();

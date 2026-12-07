@@ -14,6 +14,15 @@ export function makeView(buf: Buffer): Promise<Buffer> {
     .toBuffer();
 }
 
+/** Input for AI captioning: long side max 1024px, never enlarged, EXIF-rotated JPEG. */
+export function makeAiInput(buf: Buffer): Promise<Buffer> {
+  return sharp(buf)
+    .rotate()
+    .resize({ width: 1024, height: 1024, fit: 'inside', withoutEnlargement: true })
+    .jpeg({ quality: 80 })
+    .toBuffer();
+}
+
 export function isJpeg(name: string): boolean {
   return /\.jpe?g$/i.test(name);
 }

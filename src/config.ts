@@ -9,6 +9,7 @@ export interface Config {
   devUserEmail?: string;
   publicOrigin?: string;
   port: number;
+  ai?: { anthropicApiKey: string; voyageApiKey: string; captionModel: string };
 }
 
 export function loadConfig(env: Record<string, string | undefined>): Config {
@@ -36,6 +37,13 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   const publicOrigin =
     (env.PUBLIC_ORIGIN?.trim() ?? '').replace(/\/+$/, '') || (devUserEmail ? `http://localhost:${port}` : undefined);
 
+  const anthropicApiKey = env.ANTHROPIC_API_KEY?.trim();
+  const voyageApiKey = env.VOYAGE_API_KEY?.trim();
+  const ai =
+    anthropicApiKey && voyageApiKey
+      ? { anthropicApiKey, voyageApiKey, captionModel: env.AI_CAPTION_MODEL?.trim() || 'claude-haiku-5-5' }
+      : undefined;
+
   return {
     awsRegion: env.AWS_REGION?.trim() || 'us-east-1',
     bucket,
@@ -50,5 +58,6 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     devUserEmail,
     publicOrigin,
     port,
+    ai,
   };
 }

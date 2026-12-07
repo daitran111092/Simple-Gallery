@@ -60,4 +60,15 @@ describe('loadConfig', () => {
     expect(loadConfig({ S3_BUCKET: 'b', DEV_USER_EMAIL: 'a@x.com', PORT: '4000' }).publicOrigin).toBe('http://localhost:4000');
     expect(loadConfig(base).publicOrigin).toBeUndefined();
   });
+  it('sets ai config only when both keys are non-empty', () => {
+    expect(loadConfig({ ...base, ANTHROPIC_API_KEY: 'a', VOYAGE_API_KEY: 'v' }).ai).toEqual({
+      anthropicApiKey: 'a',
+      voyageApiKey: 'v',
+      captionModel: 'claude-haiku-5-5',
+    });
+    expect(loadConfig({ ...base, ANTHROPIC_API_KEY: 'a', VOYAGE_API_KEY: 'v', AI_CAPTION_MODEL: 'claude-sonnet-5-5' }).ai?.captionModel).toBe('claude-sonnet-5-5');
+    expect(loadConfig({ ...base, ANTHROPIC_API_KEY: 'a' }).ai).toBeUndefined();
+    expect(loadConfig({ ...base, VOYAGE_API_KEY: 'v' }).ai).toBeUndefined();
+    expect(loadConfig({ ...base, ANTHROPIC_API_KEY: '  ', VOYAGE_API_KEY: 'v' }).ai).toBeUndefined();
+  });
 });

@@ -27,7 +27,7 @@ function fakeIndexStorage() {
   return storage;
 }
 
-async function setup(files: Record<string, Buffer> = {}) {
+async function setup(files: Record<string, Buffer> = {}, concurrency?: number) {
   const index = new AiIndex(fakeIndexStorage(), cfg);
   const captioner = { caption: vi.fn(async (_img: Buffer, hint: string) => ({ caption: `ảnh ${hint}`, tags: ['a', 'b'] })) };
   const embedder = {
@@ -35,7 +35,7 @@ async function setup(files: Record<string, Buffer> = {}) {
   };
   const storage = { getBuffer: vi.fn(async (k: string) => files[k] ?? null) };
   const processor = { ensureView: vi.fn(async (_a: string, _f: string) => true) };
-  const analyzer = new Analyzer({ captioner, embedder, index, storage, processor, cfg });
+  const analyzer = new Analyzer({ captioner, embedder, index, storage, processor, cfg, concurrency });
   return { index, captioner, embedder, storage, processor, analyzer };
 }
 
@@ -131,7 +131,8 @@ describe('Analyzer.enqueue', () => {
 
   it('logs a throwing embedder, records nothing for that file and keeps going', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const s = await setup({ '_views/al/a.jpg': await jpeg(), '_views/al/b.jpg': await jpeg() });
+    // Concurrency 1 so a.jpg reaches the embedder first and takes the one-time rejection.
+    const s = await setup({ '_views/al/a.jpg': await jpeg(), '_views/al/b.jpg': await jpeg() }, 1);
     s.embedder.embed.mockRejectedValueOnce(new Error('voyage down'));
     const flush = vi.spyOn(s.index, 'flush');
     expect(s.analyzer.enqueue('al', ['a.jpg', 'b.jpg'])).toBe(2);

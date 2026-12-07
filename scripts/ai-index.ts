@@ -1,18 +1,28 @@
 // Caption + embed photos already in S3 that the AI search index does not know yet (all albums or one).
-// Usage: node --env-file=.env --import tsx scripts/ai-index.ts [album]
-//   (or `npm run ai-index -- [album]`; needs S3_BUCKET, ANTHROPIC_API_KEY, VOYAGE_API_KEY, optional
-//   S3_ROOT_PREFIX/AWS_REGION/AI_CAPTION_MODEL, plus AWS credentials)
+// Usage: node --env-file=.env --import tsx scripts/ai-index.ts [album] [--retry-failed] [--force]
+//   (or `npm run ai-index -- [album] [--retry-failed] [--force]`; needs S3_BUCKET, ANTHROPIC_API_KEY,
+//   VOYAGE_API_KEY, optional S3_ROOT_PREFIX/AWS_REGION/AI_CAPTION_MODEL, plus AWS credentials)
 // JPGs are analyzed from their 2560px view (generated from the original if missing), other formats
-// from the original. Safe to re-run: analyzed or already-failed photos are skipped.
+// from the original. Safe to re-run: analyzed or already-failed photos are skipped, unless
+// --retry-failed (re-analyze photos whose analysis failed) or --force (re-analyze everything).
+// Exit codes: 0 ok, 1 some analyses or the final index flush failed, 2 bad usage / config / listing error.
 import { S3Client } from '@aws-sdk/client-s3';
 import pLimit from 'p-limit';
 import { loadConfig } from '../src/config.js';
 import { Processor } from '../src/processor.js';
 import { Storage } from '../src/storage.js';
-import { Analyzer } from '../src/ai/analyzer.js';
+import { Analyzer, parseAiIndexArgs } from '../src/ai/analyzer.js';
 import { createCaptioner } from '../src/ai/captioner.js';
 import { Embedder } from '../src/ai/embedder.js';
 import { AiIndex } from '../src/ai/index-store.js';
+
+let args: ReturnType<typeof parseAiIndexArgs>;
+try {
+  args = parseAiIndexArgs(process.argv.slice(2));
+} catch (err) {
+  console.error(`${(err as Error).message}\nusage: ai-index [album] [--retry-failed] [--force]`);
+  process.exit(2);
+}
 
 // Same as scripts/import.ts: only storage + AI fields are used, so satisfy loadConfig's Cloudflare
 // Access check with a dev user and drop NODE_ENV (a dev user is refused when NODE_ENV=production).
@@ -45,8 +55,6 @@ const analyzer = new Analyzer({
   concurrency: CONCURRENCY,
 });
 
-const only = process.argv[2];
-const albums = only ? [only] : await storage.listAlbums();
 const limit = pLimit(CONCURRENCY);
 let ok = 0;
 let skipped = 0;
@@ -67,36 +75,52 @@ async function flushQuietly(): Promise<void> {
   }
 }
 
-for (const album of albums) {
-  const files = await analyzer.missing(album, await storage.listImages(album));
-  console.log(`${album}: ${files.length} to analyze`);
-  await Promise.all(
-    files.map((file) =>
-      limit(async () => {
-        const id = `${album}/${file}`;
-        let result: 'ok' | 'failed' | 'skipped';
-        try {
-          result = await analyzer.analyzeStored(album, file);
-        } catch (err) {
-          result = 'failed';
-          console.error(`${id}: ERROR: ${(err as Error).message}`);
-        }
-        console.log(`${id}: ${result}`);
-        if (result === 'ok') ok++;
-        else if (result === 'skipped') skipped++;
-        else failed.push(id);
-        if (result !== 'skipped' && ++sinceFlush >= FLUSH_EVERY) await flushQuietly();
-      }),
-    ),
-  );
+async function analyzeAll(): Promise<void> {
+  const albums = args.album ? [args.album] : await storage.listAlbums();
+  for (const album of albums) {
+    const files = await analyzer.missing(album, await storage.listImages(album), {
+      retryFailed: args.retryFailed,
+      force: args.force,
+    });
+    console.log(`${album}: ${files.length} to analyze`);
+    await Promise.all(
+      files.map((file) =>
+        limit(async () => {
+          const id = `${album}/${file}`;
+          let result: 'ok' | 'failed' | 'skipped';
+          try {
+            result = await analyzer.analyzeStored(album, file);
+          } catch (err) {
+            result = 'failed';
+            console.error(`${id}: ERROR: ${(err as Error).message}`);
+          }
+          console.log(`${id}: ${result}`);
+          if (result === 'ok') ok++;
+          else if (result === 'skipped') skipped++;
+          else failed.push(id);
+          if (result !== 'skipped' && ++sinceFlush >= FLUSH_EVERY) await flushQuietly();
+        }),
+      ),
+    );
+  }
 }
 
+let listingFailed = false;
 try {
-  await flush();
+  await analyzeAll();
 } catch (err) {
-  console.error(`AI index flush FAILED: ${(err as Error).message}`);
-  process.exitCode = 1;
+  // A listing error (S3 or an unreadable index) stops the run; analyses already paid for are still flushed below.
+  listingFailed = true;
+  console.error(`ERROR: ${(err as Error).message}`);
+} finally {
+  try {
+    await flush();
+  } catch (err) {
+    console.error(`AI index flush FAILED (analyses NOT saved): ${(err as Error).message}`);
+    process.exitCode = 1;
+  }
 }
 console.log(`done: ${ok} analyzed, ${skipped} skipped, ${failed.length} failed`);
 if (failed.length) console.log(`failed: ${failed.join(', ')}`);
 if (failed.length > 0) process.exitCode = 1;
+if (listingFailed) process.exitCode = 2;

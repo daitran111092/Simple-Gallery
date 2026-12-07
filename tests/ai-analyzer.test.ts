@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import sharp from 'sharp';
-import { Analyzer } from '../src/ai/analyzer.js';
+import { Analyzer, parseAiIndexArgs } from '../src/ai/analyzer.js';
 import { CaptionError } from '../src/ai/captioner.js';
 import { AiIndex, type IndexStorage } from '../src/ai/index-store.js';
 import type { Config } from '../src/config.js';
@@ -27,11 +27,18 @@ function fakeIndexStorage() {
   return storage;
 }
 
+/** A 1024-dim vector (voyage-4) whose first values are `head`, the rest 0. */
+const vec = (head: number[]) => {
+  const v = new Float32Array(1024);
+  v.set(head);
+  return v;
+};
+
 async function setup(files: Record<string, Buffer> = {}, concurrency?: number) {
   const index = new AiIndex(fakeIndexStorage(), cfg);
   const captioner = { caption: vi.fn(async (_img: Buffer, hint: string) => ({ caption: `ảnh ${hint}`, tags: ['a', 'b'] })) };
   const embedder = {
-    embed: vi.fn(async (texts: string[], _t: 'document' | 'query') => texts.map(() => new Float32Array([1, 2, 3]))),
+    embed: vi.fn(async (texts: string[], _t: 'document' | 'query') => texts.map(() => vec([1, 2, 3]))),
   };
   const storage = { getBuffer: vi.fn(async (k: string) => files[k] ?? null) };
   const processor = { ensureView: vi.fn(async (_a: string, _f: string) => true) };
@@ -55,7 +62,8 @@ describe('Analyzer.analyzeStored', () => {
     const e = (await s.index.entries()).get('al/a.jpg');
     expect(e?.caption).toBe('ảnh al');
     expect(e?.tags).toEqual(['a', 'b']);
-    expect([...e!.embedding]).toEqual([1, 2, 3]);
+    expect([...e!.embedding.slice(0, 4)]).toEqual([1, 2, 3, 0]);
+    expect(e!.embedding.length).toBe(1024);
   });
 
   it('other formats: reads the original', async () => {
@@ -162,7 +170,7 @@ describe('Analyzer.enqueue', () => {
 describe('Analyzer.missing', () => {
   it('returns image files with neither an entry nor a failure', async () => {
     const s = await setup();
-    s.index.upsert('al', 'a.jpg', { caption: 'c', tags: [], embedding: new Float32Array([1]) });
+    s.index.upsert('al', 'a.jpg', { caption: 'c', tags: [], embedding: vec([1]) });
     s.index.markFailed('al', 'b.jpg', 'refused');
     expect(await s.analyzer.missing('al', ['a.jpg', 'b.jpg', 'c.png'])).toEqual(['c.png']);
   });
@@ -170,5 +178,43 @@ describe('Analyzer.missing', () => {
   it('skips non-image files', async () => {
     const s = await setup();
     expect(await s.analyzer.missing('al', ['notes.txt', 'd.webp'])).toEqual(['d.webp']);
+  });
+
+  it('retryFailed: also returns photos whose record is a failure, not analyzed ones', async () => {
+    const s = await setup();
+    s.index.upsert('al', 'a.jpg', { caption: 'c', tags: [], embedding: vec([1]) });
+    s.index.markFailed('al', 'b.jpg', 'refused');
+    expect(await s.analyzer.missing('al', ['a.jpg', 'b.jpg', 'c.png', 'n.txt'], { retryFailed: true })).toEqual([
+      'b.jpg',
+      'c.png',
+    ]);
+  });
+
+  it('force: returns every image file, analyzed and failed alike', async () => {
+    const s = await setup();
+    s.index.upsert('al', 'a.jpg', { caption: 'c', tags: [], embedding: vec([1]) });
+    s.index.markFailed('al', 'b.jpg', 'refused');
+    expect(await s.analyzer.missing('al', ['a.jpg', 'b.jpg', 'c.png', 'n.txt'], { force: true })).toEqual([
+      'a.jpg',
+      'b.jpg',
+      'c.png',
+    ]);
+  });
+});
+
+describe('parseAiIndexArgs', () => {
+  it('no args → all albums, no flags', () => {
+    expect(parseAiIndexArgs([])).toEqual({ album: undefined, retryFailed: false, force: false });
+  });
+
+  it('flags before or after the album', () => {
+    expect(parseAiIndexArgs(['Trip', '--retry-failed'])).toEqual({ album: 'Trip', retryFailed: true, force: false });
+    expect(parseAiIndexArgs(['--force', 'Trip'])).toEqual({ album: 'Trip', retryFailed: false, force: true });
+    expect(parseAiIndexArgs(['--retry-failed', '--force'])).toEqual({ album: undefined, retryFailed: true, force: true });
+  });
+
+  it('rejects unknown flags and more than one album', () => {
+    expect(() => parseAiIndexArgs(['--forse'])).toThrow(/--forse/);
+    expect(() => parseAiIndexArgs(['a', 'b'])).toThrow(/one album/);
   });
 });

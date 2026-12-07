@@ -219,11 +219,13 @@ Khi có `ANTHROPIC_API_KEY` và `VOYAGE_API_KEY`, mỗi ảnh được Claude vi
 - Ảnh đã có trên S3 từ trước: chạy backfill (chạy lại an toàn, chỉ phân tích ảnh chưa có trong chỉ mục; ảnh JPG dùng bản xem 2560px, không đọc ảnh gốc):
 
   ```bash
-  node --env-file=.env --import tsx scripts/ai-index.ts [album]
-  # hoặc: npm run ai-index -- [album]
+  node --env-file=.env --import tsx scripts/ai-index.ts [album] [--retry-failed] [--force]
+  # hoặc: npm run ai-index -- [album] [--retry-failed] [--force]
   ```
 
-  In một dòng cho mỗi ảnh và dòng tổng kết; mã thoát `1` nếu có ảnh lỗi, `2` nếu thiếu key.
+  Ảnh đã phân tích lỗi mặc định bị bỏ qua. `--retry-failed`: phân tích lại các ảnh từng lỗi. `--force`: phân tích lại tất cả (tốn phí như lần đầu), ví dụ khi đổi model. Cờ đặt trước hay sau tên album đều được.
+
+  In một dòng cho mỗi ảnh và dòng tổng kết; mã thoát `1` nếu có ảnh lỗi hoặc không lưu được chỉ mục, `2` nếu sai tham số, thiếu key hoặc lỗi khi liệt kê album/ảnh (các kết quả đã phân tích vẫn được lưu).
 - **Voyage cần thêm phương thức thanh toán** vào tài khoản (200M token miễn phí vẫn được tính). Không có thì bị giới hạn 3 request/phút, quá chậm cho vài nghìn ảnh.
 - Chi phí: khoảng 0,85 USD cho 3000 ảnh với Haiku ở 1024px; embedding gần như nằm trong phần miễn phí.
 - Quyền riêng tư: bản thu nhỏ 1024px của ảnh được gửi tới Anthropic, đoạn mô tả (chữ) được gửi tới Voyage AI. Ảnh gốc không bao giờ được gửi đi.

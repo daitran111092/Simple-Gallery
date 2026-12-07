@@ -38,7 +38,7 @@ export function adminAlbumPage(
   files: string[],
   banner: string | null,
   pending: number,
-  unanalyzed = 0,
+  unanalyzed: number | 'unavailable' = 0,
 ): HtmlEscapedString {
   const off = banner === null ? '' : html` disabled`;
   const body = html`<p><a href="/admin">← Manage albums</a></p>
@@ -71,7 +71,9 @@ ${viewers.map(
 ${pending === 0
   ? ''
   : html`<p class="pending"><span>${plural(pending, 'photo')} not processed yet</span> <button type="button" id="process-pending"${off}>Process now</button></p>`}
-${unanalyzed > 0
+${unanalyzed === 'unavailable'
+  ? html`<p class="pending"><span>AI index unavailable</span></p>`
+  : unanalyzed > 0
   ? html`<p class="pending"><span>${plural(unanalyzed, 'photo')} not analyzed yet</span> <button type="button" id="analyze-pending"${off}>Analyze now</button></p>`
   : ''}
 ${files.length === 0

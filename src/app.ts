@@ -95,14 +95,16 @@ export function createApp(deps: Deps): Hono<Env> {
     const query = (c.req.query('q') ?? '').trim();
     if (!query) return c.redirect('/', 302);
     const email = c.var.email;
-    const policy = await policies.get();
-    const admin = isAdmin(policy, email, cfg.adminEmails);
-    const albums = allowedAlbums(policy, email, await storage.listAlbums(), cfg.adminEmails);
-    const candidates = new Set<string>();
-    for (const album of albums) {
-      for (const file of await storage.listImages(album)) candidates.add(`${album}/${file}`);
-    }
+    // Policy, listing and searcher errors all render the friendly message (200) rather than a 500.
+    let admin = false;
     try {
+      const policy = await policies.get();
+      admin = isAdmin(policy, email, cfg.adminEmails);
+      const albums = allowedAlbums(policy, email, await storage.listAlbums(), cfg.adminEmails);
+      const candidates = new Set<string>();
+      for (const album of albums) {
+        for (const file of await storage.listImages(album)) candidates.add(`${album}/${file}`);
+      }
       const hits = await searcher.search(query, candidates);
       // Never trust the searcher to stay inside the candidates: only granted photos are rendered.
       const visible = hits.filter((h) => candidates.has(`${h.album}/${h.file}`));

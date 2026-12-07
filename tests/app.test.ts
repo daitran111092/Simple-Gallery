@@ -479,6 +479,23 @@ describe('search', () => {
     vi.restoreAllMocks();
   });
 
+  it('shows the friendly message with 200 when listing or the policy fails', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const listing = withSearch(async () => []);
+    listing.listImages.mockRejectedValue(new Error('s3 list failed'));
+    const policy = makeDeps();
+    policy.deps.search = { search: vi.fn(async () => []) };
+    policy.deps.policies = { get: async () => Promise.reject(new Error('access.yaml unreadable')) };
+    for (const app of [listing.app, createApp(policy.deps)]) {
+      const res = await app.request('/search?q=cat', alice);
+      expect(res.status).toBe(200);
+      expect(await res.text()).toContain('Search is unavailable right now, please try again.');
+    }
+    expect(listing.search).not.toHaveBeenCalled();
+    expect(spy).toHaveBeenCalledTimes(2);
+    vi.restoreAllMocks();
+  });
+
   it('passes a Vietnamese query decoded', async () => {
     const { app, search } = withSearch(async () => []);
     await app.request('/search?q=b%C3%A9%20%C4%91ang%20kh%C3%B3c', alice);

@@ -169,7 +169,16 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     const viewers = viewersOf(read.state === 'ok' ? read.policy : null, album);
     const files = await storage.listImages(album);
     const pending = (await processor.pending(album)).length;
-    const unanalyzed = ai ? (await ai.analyzer.missing(album, files)).length : 0;
+    // The album page is where photos are deleted and viewers managed: a broken AI index must not 500 it.
+    let unanalyzed: number | 'unavailable' = 0;
+    if (ai) {
+      try {
+        unanalyzed = (await ai.analyzer.missing(album, files)).length;
+      } catch (err) {
+        console.error(`AI index unavailable for album ${album}`, err);
+        unanalyzed = 'unavailable';
+      }
+    }
     return c.html(adminAlbumPage(c.var.email, album, viewers, files, banner(read), pending, unanalyzed));
   });
 
@@ -271,6 +280,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     const taken = new Set(await storage.listImagesFresh(album));
     const results: UploadResult[] = [];
     const stale: string[] = [];
+    const accepted: string[] = [];
     for (const { name, size, type } of items) {
       const fail = (error: string) => results.push({ name, ok: false, error });
       // S3 presigned POST treats ${...} anywhere in the key as a substitution variable.
@@ -283,12 +293,18 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
         taken.add(name);
         stale.push(thumbKey(cfg, album, name), viewKey(cfg, album, name));
         processor.forget(album, name);
+        accepted.push(name);
         const { url, fields } = await storage.presignUpload(originalKey(cfg, album, name), type);
         results.push({ name, ok: true, url, fields });
       }
     }
     // A same-named original deleted outside the app may have left a thumbnail and a view behind.
     if (stale.length > 0) await storage.deleteKeys(stale);
+    // ...and an AI index record (caption of the old photo) that the new photo must not inherit.
+    if (ai && accepted.length > 0) {
+      for (const name of accepted) ai.index.remove(album, name);
+      ai.index.flush().catch((err) => console.error('ai index cleanup after upload failed', err));
+    }
     return c.json({ results });
   });
 

@@ -22,6 +22,8 @@ type Op =
 
 const VERSION = 1;
 const EMBED_MODEL = 'voyage-4';
+/** voyage-4's default output dimension; a vector of any other length came from a different model/setting. */
+export const EMBED_DIM = 1024;
 const MAX_WRITE_ATTEMPTS = 5;
 
 const keyOf = (album: string, file: string): string => `${album}/${file}`;
@@ -53,7 +55,13 @@ function parseDoc(text: string): Doc {
   if (raw?.version !== VERSION) throw new Error(`AI index: unsupported version ${JSON.stringify(raw?.version)}`);
   const entries = new Map<string, AiEntry>();
   for (const [k, e] of Object.entries(raw.entries ?? {})) {
-    entries.set(k, { caption: e.caption, tags: e.tags, embedding: decodeEmbedding(e.embedding), analyzedAt: e.analyzedAt });
+    const embedding = decodeEmbedding(e.embedding);
+    if (embedding.length !== EMBED_DIM) {
+      // Comparing vectors of different models/dimensions would silently score prefixes: drop it, re-analyze.
+      console.warn(`AI index: skipping ${k}, embedding has ${embedding.length} dims, expected ${EMBED_DIM}`);
+      continue;
+    }
+    entries.set(k, { caption: e.caption, tags: e.tags, embedding, analyzedAt: e.analyzedAt });
   }
   return {
     captionModel: raw.captionModel ?? '',
@@ -167,12 +175,22 @@ export class AiIndex {
 
   /** Entry or failure recorded. */
   async has(album: string, file: string): Promise<boolean> {
-    const d = await this.current();
-    const k = keyOf(album, file);
-    return d.entries.has(k) || d.failed.has(k);
+    return (await this.status(album, file)) !== undefined;
   }
 
+  /** 'entry' when analyzed, 'failed' when only a failure is recorded, undefined when unknown. */
+  async status(album: string, file: string): Promise<'entry' | 'failed' | undefined> {
+    const d = await this.current();
+    const k = keyOf(album, file);
+    if (d.entries.has(k)) return 'entry';
+    return d.failed.has(k) ? 'failed' : undefined;
+  }
+
+  /** Throws when the embedding is not EMBED_DIM long. */
   upsert(album: string, file: string, e: Omit<AiEntry, 'analyzedAt'>): void {
+    if (e.embedding.length !== EMBED_DIM) {
+      throw new Error(`AI index: embedding for ${keyOf(album, file)} has ${e.embedding.length} dims, expected ${EMBED_DIM}`);
+    }
     const entry: AiEntry = { caption: e.caption, tags: e.tags, embedding: e.embedding, analyzedAt: this.stamp() };
     this.push({ kind: 'upsert', key: keyOf(album, file), entry });
   }

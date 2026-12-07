@@ -48,10 +48,17 @@ const clock = (iso = '2026-12-07T00:00:00.000Z') => {
   return { now: () => new Date(t), advance: (ms: number) => void (t += ms) };
 };
 
+/** A 1024-dim vector (voyage-4) whose first values are `head`, the rest 0. */
+const vec = (head: number[], dim = 1024) => {
+  const v = new Float32Array(dim);
+  v.set(head);
+  return v;
+};
+
 const entry = (seed = 1) => ({
   caption: `photo ${seed}`,
   tags: ['a', `t${seed}`],
-  embedding: new Float32Array([0.1 * seed, -1 / 3, 1e-7, Math.PI]),
+  embedding: vec([0.1 * seed, -1 / 3, 1e-7, Math.PI]),
 });
 
 describe('AiIndex', () => {
@@ -152,6 +159,47 @@ describe('AiIndex', () => {
     expect(doc.failed).toEqual({});
     expect(Object.keys(doc.deleted).sort()).toEqual(['al/a.jpg', 'al/b.jpg']);
     expect(doc.deleted['al/a.jpg']).toBe('2026-12-07T00:00:01.000Z');
+  });
+
+  it('upsert rejects a vector that is not 1024-dim, queueing nothing', async () => {
+    const fs = fakeStorage();
+    const a = new AiIndex(fs.storage, cfg);
+    for (const dim of [0, 4, 1023, 1025, 2048]) {
+      expect(() => a.upsert('al', 'a.jpg', { ...entry(1), embedding: vec([], dim) })).toThrow(/1024/);
+    }
+    expect(await a.has('al', 'a.jpg')).toBe(false);
+    await a.flush();
+    expect(fs.storage.putConditionalEtag).not.toHaveBeenCalled();
+  });
+
+  it('a stored entry of the wrong dimension is skipped (logged) on load, the rest kept', async () => {
+    const fs = fakeStorage();
+    const w = new AiIndex(fs.storage, cfg);
+    w.upsert('al', 'good.jpg', entry(1));
+    w.upsert('al', 'bad.jpg', entry(2));
+    await w.flush();
+    const doc = fs.json();
+    doc.entries['al/bad.jpg'].embedding = Buffer.alloc(512 * 4).toString('base64');
+    fs.files.set(KEY, { text: JSON.stringify(doc), etag: '"x"' });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const r = new AiIndex(fs.storage, cfg);
+      const got = await r.entries();
+      expect([...got.keys()]).toEqual(['al/good.jpg']);
+      expect(await r.has('al', 'bad.jpg')).toBe(false);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('al/bad.jpg'));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('status() tells entries, failures and unknown apart', async () => {
+    const a = new AiIndex(fakeStorage().storage, cfg);
+    a.upsert('al', 'a.jpg', entry(1));
+    a.markFailed('al', 'b.jpg', 'refused');
+    expect(await a.status('al', 'a.jpg')).toBe('entry');
+    expect(await a.status('al', 'b.jpg')).toBe('failed');
+    expect(await a.status('al', 'c.jpg')).toBeUndefined();
   });
 
   it('has() is true for entries and recorded failures', async () => {

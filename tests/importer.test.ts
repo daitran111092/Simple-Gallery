@@ -357,6 +357,53 @@ describe('importFolder with analyze', () => {
     expect(lines.some((l) => l.includes('s3 down'))).toBe(true);
   });
 
+  it('a NEW original uploaded this run is analyzed even if the index already has a (stale) record', async () => {
+    const a = await jpeg();
+    const st = fakeStorage();
+    const fs = fakeFs({ 'a.jpg': a });
+    const an = fakeAnalyze(['a.jpg']);
+    const sum = await runWith(st, fs, an);
+    expect(sum.uploaded).toBe(1);
+    expect(an.run).toHaveBeenCalledWith('Trip', 'a.jpg', a);
+    expect(sum.analyzed).toBe(1);
+  });
+
+  it('a failing final flush: the summary says the analyses were NOT saved', async () => {
+    const st = fakeStorage();
+    const fs = fakeFs({ 'a.jpg': await jpeg() });
+    const an = fakeAnalyze();
+    an.flush.mockRejectedValue(new Error('s3 down'));
+    const lines: string[] = [];
+    await runWith(st, fs, an, (l) => lines.push(l));
+    const done = lines.find((l) => l.startsWith('done:'))!;
+    expect(done).toContain('1 analyzed (NOT saved: index flush failed)');
+  });
+
+  it('a successful final flush: the summary has no NOT saved note', async () => {
+    const st = fakeStorage();
+    const fs = fakeFs({ 'a.jpg': await jpeg() });
+    const an = fakeAnalyze();
+    const lines: string[] = [];
+    await runWith(st, fs, an, (l) => lines.push(l));
+    const done = lines.find((l) => l.startsWith('done:'))!;
+    expect(done).toContain('1 analyzed,');
+    expect(done).not.toContain('NOT saved');
+  });
+
+  it('a failing mid-run flush followed by a successful final flush: saved', async () => {
+    const img = await jpeg(64, 48);
+    const files: Record<string, Buffer> = {};
+    for (let i = 1; i <= 101; i++) files[`p${i}.jpg`] = img;
+    const st = fakeStorage();
+    const fs = fakeFs(files);
+    const an = fakeAnalyze();
+    an.flush.mockRejectedValueOnce(new Error('blip'));
+    const lines: string[] = [];
+    await runWith(st, fs, an, (l) => lines.push(l));
+    expect(an.flush).toHaveBeenCalledTimes(2);
+    expect(lines.find((l) => l.startsWith('done:'))).not.toContain('NOT saved');
+  });
+
   it('120 files: flushed after the 100th analysis and at the end', async () => {
     const img = await jpeg(64, 48);
     const files: Record<string, Buffer> = {};

@@ -18,6 +18,23 @@ export type AnalyzerDeps = {
   concurrency?: number;
 };
 
+export type MissingOptions = { retryFailed?: boolean; force?: boolean };
+
+/** Arguments of scripts/ai-index.ts: `[album] [--retry-failed] [--force]`, flags in any position. */
+export function parseAiIndexArgs(argv: readonly string[]): { album: string | undefined; retryFailed: boolean; force: boolean } {
+  let album: string | undefined;
+  let retryFailed = false;
+  let force = false;
+  for (const arg of argv) {
+    if (arg === '--retry-failed') retryFailed = true;
+    else if (arg === '--force') force = true;
+    else if (arg.startsWith('-')) throw new Error(`unknown option ${arg}`);
+    else if (album !== undefined) throw new Error('at most one album may be given');
+    else album = arg;
+  }
+  return { album, retryFailed, force };
+}
+
 /** Captions and embeds photos into the AI index; on the server it runs as a background queue. */
 export class Analyzer {
   private readonly limit: ReturnType<typeof pLimit>;
@@ -69,11 +86,20 @@ export class Analyzer {
     return this.analyzeBuffer(album, file, image);
   }
 
-  /** Image files of the album (given list) that the index has neither an entry nor a failure for. */
-  async missing(album: string, files: string[]): Promise<string[]> {
+  /**
+   * Image files of the album (given list) to analyze: by default those the index has neither an entry
+   * nor a failure for; `retryFailed` adds those with only a failure; `force` returns every image file.
+   */
+  async missing(album: string, files: string[], opts: MissingOptions = {}): Promise<string[]> {
     const out: string[] = [];
     for (const file of files) {
-      if (isImageFile(file) && !(await this.deps.index.has(album, file))) out.push(file);
+      if (!isImageFile(file)) continue;
+      if (opts.force) {
+        out.push(file);
+        continue;
+      }
+      const status = await this.deps.index.status(album, file);
+      if (status === undefined || (status === 'failed' && opts.retryFailed)) out.push(file);
     }
     return out;
   }

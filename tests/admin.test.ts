@@ -35,6 +35,7 @@ function makeDeps(
     ai?: boolean;
     missing?: string[];
     flushRejects?: boolean;
+    missingRejects?: boolean;
   } = {},
 ) {
   const log: string[] = [];
@@ -75,7 +76,10 @@ function makeDeps(
     enqueue: vi.fn((_album: string, files: string[]) => files.length),
     pending: vi.fn(async (_album: string) => opts.pending ?? []),
     forget: vi.fn((_album: string, _file?: string) => {}),
-    missing: vi.fn(async (_album: string, _files: string[]) => opts.missing ?? []),
+    missing: vi.fn(async (_album: string, _files: string[]) => {
+      if (opts.missingRejects) throw new Error('index boom');
+      return opts.missing ?? [];
+    }),
     aiEnqueue: vi.fn((_album: string, files: string[]) => files.length),
     remove: vi.fn((_album: string, _file?: string) => {
       log.push('remove');
@@ -462,6 +466,19 @@ describe('GET /admin/a/:album unanalyzed', () => {
     expect(body).not.toContain('analyze-pending');
   });
 
+  it('index unavailable → page still renders 200 with a notice, no analyze button', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { deps } = makeDeps({ ai: true, missingRejects: true });
+    const res = await createApp(deps).request('/admin/a/al', { headers: hdr('t-admin') });
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).toContain('AI index unavailable');
+    expect(body).not.toContain('analyze-pending');
+    expect(body).toContain('id="viewers"');
+    expect(err).toHaveBeenCalled();
+    err.mockRestore();
+  });
+
   it('shows nothing when none are missing', async () => {
     const body = await (await createApp(makeDeps({ ai: true }).deps).request('/admin/a/al', { headers: hdr('t-admin') })).text();
     expect(body).not.toContain('analyze-pending');
@@ -680,6 +697,33 @@ describe('POST uploads', () => {
   const f = (name: string, size = MB, type = 'image/jpeg') => ({ name, size, type });
   const up = (album: string, files: unknown, token = 't-admin') =>
     [`/admin/api/albums/${album}/uploads`, post(token, { files })] as const;
+
+  it('drops any stale AI index record for each accepted name and flushes', async () => {
+    const { deps, spies } = makeDeps({ ai: true });
+    const res = await createApp(deps).request(...up('al', [f('new.jpg'), f('a.jpg'), f('two.jpg')]));
+    expect(res.status).toBe(200);
+    expect(spies.remove.mock.calls).toEqual([
+      ['al', 'new.jpg'],
+      ['al', 'two.jpg'],
+    ]);
+    await vi.waitFor(() => expect(spies.flush).toHaveBeenCalled());
+  });
+
+  it('a rejecting index flush after an upload is logged, the upload still succeeds', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { deps } = makeDeps({ ai: true, flushRejects: true });
+    const res = await createApp(deps).request(...up('al', [f('new.jpg')]));
+    expect(res.status).toBe(200);
+    await vi.waitFor(() => expect(err).toHaveBeenCalled());
+    err.mockRestore();
+  });
+
+  it('no index calls when nothing is accepted', async () => {
+    const { deps, spies } = makeDeps({ ai: true });
+    await createApp(deps).request(...up('al', [f('a.jpg')]));
+    expect(spies.remove).not.toHaveBeenCalled();
+    expect(spies.flush).not.toHaveBeenCalled();
+  });
 
   it('mixed batch: only the first valid file is presigned, others get their error', async () => {
     const { deps, spies } = makeDeps();

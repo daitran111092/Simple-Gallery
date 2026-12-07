@@ -54,7 +54,8 @@ async function fileSizeOf(p: string): Promise<number> {
  * in place, different-size ones are reported as conflicts and left alone. Missing views/thumbs are
  * rendered from the local file. The local file is only read when an upload, rendition or analysis needs it.
  * With `analyze`, every file whose storage steps succeeded (including ones already up to date) and that
- * the AI index does not know yet is analyzed from the local file; analysis problems never fail the import.
+ * the AI index does not know yet is analyzed from the local file (an original uploaded by this run is always
+ * analyzed, replacing any stale record under its name); analysis problems never fail the import.
  */
 export async function importFolder(opts: {
   dir: string;
@@ -165,24 +166,29 @@ export async function importFolder(opts: {
       log(`${name}: up to date`);
     }
 
-    if (analyze) await analyzeOne(name, local);
+    // A freshly uploaded original replaces whatever the index recorded under this name (e.g. a deleted
+    // photo's caption), so analyze it regardless of has(); the upsert overwrites the old record.
+    if (analyze) await analyzeOne(name, local, !existing);
   }
 
   let analysesSinceFlush = 0;
 
-  async function flushIndex(): Promise<void> {
+  /** Returns whether the flush succeeded; failed ops stay queued, so the next flush retries them. */
+  async function flushIndex(): Promise<boolean> {
     analysesSinceFlush = 0;
     try {
       await analyze!.flush();
+      return true;
     } catch (err) {
       log(`AI index flush FAILED: ${(err as Error).message}`);
+      return false;
     }
   }
 
   /** Never throws: an analysis problem is reported in analysisFailed, the import result stands. */
-  async function analyzeOne(name: string, local: () => Promise<Buffer>): Promise<void> {
+  async function analyzeOne(name: string, local: () => Promise<Buffer>, isNew: boolean): Promise<void> {
     try {
-      if (await analyze!.has(album, name)) return;
+      if (!isNew && (await analyze!.has(album, name))) return;
       const result = await analyze!.run(album, name, await local());
       if (result === 'ok') {
         summary.analyzed++;
@@ -211,12 +217,15 @@ export async function importFolder(opts: {
       }),
     ),
   );
-  if (analyze) await flushIndex();
+  const saved = analyze ? await flushIndex() : true;
 
   log(
     `done: ${summary.uploaded} uploaded, ${summary.archived} archived, ${summary.viewsOrThumbs} views/thumbs, ` +
       `${summary.skipped} skipped, ${summary.conflicts.length} conflicts, ${summary.failed.length} failed` +
-      (analyze ? `, ${summary.analyzed} analyzed, ${summary.analysisFailed.length} analysis failed` : ''),
+      (analyze
+        ? `, ${summary.analyzed} analyzed${saved ? '' : ' (NOT saved: index flush failed)'}, ` +
+          `${summary.analysisFailed.length} analysis failed`
+        : ''),
   );
   if (summary.conflicts.length) log(`conflicts: ${summary.conflicts.join(', ')}`);
   if (summary.failed.length) log(`failed: ${summary.failed.join(', ')}`);

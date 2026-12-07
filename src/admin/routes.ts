@@ -47,7 +47,7 @@ export interface AdminDeps {
    */
   faces?: () =>
     | {
-        store: Pick<FaceStore, 'faceIdsOf' | 'removePhoto' | 'removeAlbum' | 'flush'>;
+        store: Pick<FaceStore, 'faceIdsOf' | 'status' | 'removePhoto' | 'removeAlbum' | 'flush'>;
         recognizer: Pick<FaceRecognizer, 'deleteFaces'>;
       }
     | undefined;

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { mockClient } from 'aws-sdk-client-mock';
 import { RekognitionClient, CreateCollectionCommand } from '@aws-sdk/client-rekognition';
-import { createFaces, flushAll } from '../src/faces/setup.js';
+import { createFaces, flushAll, clearFacesOf } from '../src/faces/setup.js';
 import { FaceRecognizer } from '../src/faces/recognizer.js';
 import { FaceStore } from '../src/faces/face-store.js';
 import type { Config } from '../src/config.js';
@@ -74,5 +74,45 @@ describe('flushAll', () => {
     await expect(flushAll(index, store(async () => Promise.reject(new Error('faces down'))))).rejects.toThrow('faces down');
     await expect(flushAll(index, undefined)).resolves.toBeUndefined();
     expect(index.flush).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('clearFacesOf', () => {
+  const box = { l: 0.1, t: 0.1, w: 0.2, h: 0.2 };
+  async function setup() {
+    const docs = fakeDocStorage('p/_ai/faces.json');
+    const store = new FaceStore(docs.storage, cfg);
+    store.recordPhoto('A', 'known.jpg', [{ faceId: 'f1', personId: 'p1', confidence: 99, box }]);
+    store.markFailed('A', 'bad.jpg', 'boom');
+    await store.flush();
+    docs.storage.putConditionalEtag.mockClear();
+    const recognizer = { deleteFaces: vi.fn(async (_ids: string[]) => {}) };
+    vi.spyOn(store, 'removePhoto');
+    return { docs, store, recognizer };
+  }
+
+  it('a never-recorded photo is a no-op: no remove, no PUT', async () => {
+    const { docs, store, recognizer } = await setup();
+    await clearFacesOf({ store, recognizer }, 'A', 'new.jpg');
+    expect(store.removePhoto).not.toHaveBeenCalled();
+    expect(docs.storage.putConditionalEtag).not.toHaveBeenCalled();
+    expect(recognizer.deleteFaces).not.toHaveBeenCalled();
+  });
+
+  it('a recorded photo is removed, flushed, then its faces deleted', async () => {
+    const { docs, store, recognizer } = await setup();
+    await clearFacesOf({ store, recognizer }, 'A', 'known.jpg');
+    expect(store.removePhoto).toHaveBeenCalledWith('A', 'known.jpg');
+    expect(docs.storage.putConditionalEtag).toHaveBeenCalledTimes(1);
+    expect(recognizer.deleteFaces).toHaveBeenCalledWith(['f1']);
+    expect(await store.status('A', 'known.jpg')).toBeUndefined();
+  });
+
+  it('a photo with only a failure recorded is still cleared', async () => {
+    const { docs, store, recognizer } = await setup();
+    await clearFacesOf({ store, recognizer }, 'A', 'bad.jpg');
+    expect(store.removePhoto).toHaveBeenCalledWith('A', 'bad.jpg');
+    expect(docs.storage.putConditionalEtag).toHaveBeenCalledTimes(1);
+    expect(await store.status('A', 'bad.jpg')).toBeUndefined();
   });
 });

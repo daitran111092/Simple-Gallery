@@ -154,6 +154,7 @@ function makeDeps(
             faces: () => ({
               store: {
                 faceIdsOf: spies.faceIdsOf,
+                status: async () => 'done' as const,
                 removePhoto: spies.removePhoto,
                 removeAlbum: spies.removeAlbum,
                 flush: spies.faceFlush,

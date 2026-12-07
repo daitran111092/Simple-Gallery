@@ -5,7 +5,7 @@ import type { Config } from '../src/config.js';
 import { Analyzer } from '../src/ai/analyzer.js';
 import { AiIndex } from '../src/ai/index-store.js';
 import { FaceStore } from '../src/faces/face-store.js';
-import { flushAll } from '../src/faces/setup.js';
+import { flushAll, clearFacesOf } from '../src/faces/setup.js';
 import { fakeDocStorage } from './helpers/fake-doc-storage.js';
 
 const cfg = { rootPrefix: 'root/' } as Config;
@@ -497,5 +497,30 @@ describe('importFolder with the Analyzer (as scripts/import.ts wires it)', () =>
     expect(captioner.caption).not.toHaveBeenCalled();
     expect(recognizer.recognize).toHaveBeenCalledTimes(1);
     expect(await store.status('Trip', 'a.jpg')).toBe('done');
+  });
+
+  it('clearing stale faces of new files on an empty store writes faces.json only at the batched flush', async () => {
+    const st = fakeStorage();
+    const fs = fakeFs({ 'a.jpg': await jpeg(), 'b.jpg': await jpeg(), 'c.jpg': await jpeg() });
+    const docs = fakeDocStorage('root/_ai/faces.json');
+    const store = new FaceStore(docs.storage, cfg);
+    const recognizer = { deleteFaces: vi.fn(async (_ids: string[]) => {}) };
+    const sum = await importFolder({
+      dir: DIR,
+      album: 'Trip',
+      storage: st,
+      cfg,
+      ...fs,
+      log: () => {},
+      analyze: {
+        has: async () => false,
+        run: async (al, f) => (store.recordPhoto(al, f, []), 'ok' as const),
+        flush: () => store.flush(),
+        clearStale: (al, f) => clearFacesOf({ store, recognizer }, al, f),
+      },
+    });
+    expect(sum.uploaded).toBe(3);
+    expect(docs.storage.putConditionalEtag).toHaveBeenCalledTimes(1);
+    expect(Object.keys(docs.json().photos).sort()).toEqual(['Trip/a.jpg', 'Trip/b.jpg', 'Trip/c.jpg']);
   });
 });

@@ -4,7 +4,7 @@
 // (from the local file), and with FACES_ENABLED=true its faces recognized (Rekognition);
 // analysis failures are listed but never fail the import.
 // Usage: node --env-file=.env --import tsx scripts/import.ts <dir> <album>   (album may be a path: "Trip/Day 1")
-//   (or `npm run import -- <dir> <album>`; needs S3_BUCKET, optional S3_ROOT_PREFIX/AWS_REGION, plus AWS credentials)
+//   (or `npm run import -- <dir> <album>`, which reads .env too; needs S3_BUCKET, optional S3_ROOT_PREFIX/AWS_REGION, plus AWS credentials)
 import { S3Client } from '@aws-sdk/client-s3';
 import { loadConfig } from '../src/config.js';
 import { importFolder, type ImportAnalyze } from '../src/importer.js';

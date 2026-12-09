@@ -128,8 +128,8 @@ Với số lượng lớn (hàng chục GB) nên import bằng CLI trên máy th
 2. Chạy:
 
    ```bash
-   node --env-file=.env --import tsx scripts/import.ts <thư-mục> <album>
-   # hoặc: npm run import -- <thư-mục> <album>   (npm run không tự đọc .env, phải export biến trước)
+   npm run import -- "<thư-mục>" "<album>"   # tự đọc .env; album con viết dạng "Cha/Con"
+   # tương đương: node --env-file=.env --import tsx scripts/import.ts <thư-mục> <album>
    ```
 
 - Chỉ lấy `.jpg`/`.jpeg` nằm trực tiếp trong thư mục, không đệ quy vào thư mục con.

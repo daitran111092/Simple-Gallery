@@ -11,10 +11,10 @@
     "build": "tsc",
     "start": "node dist/src/server.js",
     "test": "vitest run",
-    "thumbs": "tsx scripts/backfill.ts",
+    "thumbs": "node --env-file-if-exists=.env --import tsx scripts/backfill.ts",
     "preview": "tsx scripts/preview.ts",
-    "import": "tsx scripts/import.ts",
-    "ai-index": "tsx scripts/ai-index.ts"
+    "import": "node --env-file-if-exists=.env --import tsx scripts/import.ts",
+    "ai-index": "node --env-file-if-exists=.env --import tsx scripts/ai-index.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",

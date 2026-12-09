@@ -8,9 +8,15 @@ import type { FaceStore } from '../faces/face-store.js';
 import type { FaceRecognizer } from '../faces/recognizer.js';
 import { clearFacesOf } from '../faces/setup.js';
 import {
+  canManage,
+  grantCreator,
   grantViewer,
   inheritedViewersOf,
   isAdmin,
+  isManager,
+  ownerOf,
+  revokeCreator,
+  setOwner,
   removeAlbum,
   revokeViewer,
   viewersOf,
@@ -67,13 +73,15 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
   const { cfg, storage, policies, processor, ai } = deps;
   const app = new Hono<Env>();
 
-  /** Non-admins get the same 404 as an unknown page, before any S3 call. */
-  const requireAdmin: MiddlewareHandler<Env> = async (c, next) => {
-    if (!isAdmin(await policies.get(), c.var.email, cfg.adminEmails)) {
+  /** Anyone but admins and creators gets the same 404 as an unknown page, before any S3 call. */
+  const requireManager: MiddlewareHandler<Env> = async (c, next) => {
+    if (!isManager(await policies.get(), c.var.email, cfg.adminEmails)) {
       return c.html(notFoundPage(), 404);
     }
     await next();
   };
+
+  const admin = async (c: Context<Env>): Promise<boolean> => isAdmin(await policies.get(), c.var.email, cfg.adminEmails);
 
   /** Returns a 409 response when access.yaml is invalid (no write allowed), else null. */
   const writeGate = async (c: Context<Env>): Promise<Response | null> => {
@@ -81,9 +89,11 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     return read.state === 'invalid' ? c.json({ error: INVALID_POLICY }, 409) : null;
   };
 
-  /** True iff `album` is a valid album name that exists in the bucket. */
-  const adminAlbum = async (album: string): Promise<boolean> =>
-    isAlbumName(album) && (await storage.listAlbums()).includes(album);
+  /** True iff `album` is a valid album name that exists in the bucket and the signed-in user manages it. */
+  const adminAlbum = async (c: Context<Env>, album: string): Promise<boolean> =>
+    isAlbumName(album) &&
+    (await storage.listAlbums()).includes(album) &&
+    canManage(await policies.get(), c.var.email, album, cfg.adminEmails);
 
   const banner = (read: PolicyRead): string | null => {
     const msgs = [
@@ -146,13 +156,22 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     c.header('X-Frame-Options', 'DENY');
     c.header('Content-Security-Policy', "frame-ancestors 'none'");
   });
-  app.use('*', requireAdmin);
+  app.use('*', requireManager);
   app.use('*', requireSameOrigin(cfg));
 
   app.get('/', async (c) => {
     const read = await policies.readForWrite();
     const policy = read.state === 'ok' ? read.policy : null;
-    const albums = await storage.listAlbums();
+    const current = await policies.get();
+    const all = await storage.listAlbums();
+    const albums = all.filter((a) => canManage(current, c.var.email, a, cfg.adminEmails));
+    // Admins see who the creators are and how many albums each owns — never the albums themselves.
+    const creators = (await admin(c)) && current
+      ? [...(current.creators ?? [])].sort().map((email) => ({
+          email,
+          albums: all.filter((a) => !a.includes('/') && ownerOf(current, a) === email).length,
+        }))
+      : undefined;
     const rows = await Promise.all(
       albums.map(async (album) => ({
         album,
@@ -161,7 +180,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
         viewers: viewersOf(policy, album).length,
       })),
     );
-    return c.html(adminListPage(c.var.email, rows, banner(read)));
+    return c.html(adminListPage(c.var.email, rows, banner(read), creators));
   });
 
   app.post('/api/albums', async (c) => {
@@ -172,15 +191,55 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     if (typeof name !== 'string' || !isValidNewAlbumName(name)) {
       return c.json({ error: 'Invalid album name' }, 400);
     }
-    if (await adminAlbum(name)) return c.json({ error: 'Album already exists' }, 409);
+    const all = await storage.listAlbums();
+    if (all.includes(name)) return c.json({ error: 'Album already exists' }, 409);
+    const policy = await policies.get();
+    const top = name.split('/')[0]!;
+    const topTaken = all.includes(top) || ownerOf(policy, top) !== undefined;
+    if (topTaken) {
+      // Adding inside an existing album (or a name someone already owns) needs the right to manage it.
+      if (!canManage(policy, c.var.email, top, cfg.adminEmails)) return albumNotFound(c);
+    } else if (!(await admin(c))) {
+      // A creator's new album: ownership is recorded first, so a half-done create never leaves an
+      // unowned album that admins would see.
+      const failed = editFailure(c, await deps.editor.update((p) => setOwner(p, top, c.var.email)));
+      if (failed) return failed;
+    }
     await storage.createAlbumMarker(name);
     storage.invalidateAlbums();
     return c.json({ album: name }, 201);
   });
 
+  /** Admin-only: who may create albums of their own. */
+  const creatorsApi = async (c: Context<Env>, edit: (p: Policy) => Policy): Promise<Response> => {
+    const failed = editFailure(c, await deps.editor.update(edit));
+    if (failed) return failed;
+    const read = await policies.readForWrite();
+    return c.json({ creators: read.state === 'ok' ? [...(read.policy.creators ?? [])].sort() : [] });
+  };
+
+  app.post('/api/creators', async (c) => {
+    if (!(await admin(c))) return c.json({ error: 'Not found' }, 404);
+    const blocked = await writeGate(c);
+    if (blocked) return blocked;
+    const body: unknown = await c.req.json().catch(() => null);
+    const raw = (body as { email?: unknown } | null)?.email;
+    const email = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+    if (!EMAIL_RE.test(email)) return c.json({ error: 'Invalid email' }, 400);
+    return creatorsApi(c, (p) => grantCreator(p, email));
+  });
+
+  app.delete('/api/creators/:email', async (c) => {
+    if (!(await admin(c))) return c.json({ error: 'Not found' }, 404);
+    const blocked = await writeGate(c);
+    if (blocked) return blocked;
+    const email = c.req.param('email');
+    return creatorsApi(c, (p) => revokeCreator(p, email));
+  });
+
   app.get('/a/:album{.+}', async (c) => {
     const album = c.req.param('album');
-    if (!(await adminAlbum(album))) return c.html(notFoundPage(), 404);
+    if (!(await adminAlbum(c, album))) return c.html(notFoundPage(), 404);
     const read = await policies.readForWrite();
     const policy = read.state === 'ok' ? read.policy : null;
     const viewers = viewersOf(policy, album);
@@ -208,7 +267,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     const blocked = await writeGate(c);
     if (blocked) return blocked;
     const album = c.req.param('album');
-    if (!(await adminAlbum(album))) return albumNotFound(c);
+    if (!(await adminAlbum(c, album))) return albumNotFound(c);
     const body: unknown = await c.req.json().catch(() => null);
     const raw = (body as { email?: unknown } | null)?.email;
     const email = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
@@ -222,7 +281,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     const blocked = await writeGate(c);
     if (blocked) return blocked;
     const album = c.req.param('album');
-    if (!(await adminAlbum(album))) return albumNotFound(c);
+    if (!(await adminAlbum(c, album))) return albumNotFound(c);
     const email = c.req.param('email');
     const failed = editFailure(c, await deps.editor.update((p) => revokeViewer(p, email, album)));
     if (failed) return failed;
@@ -233,7 +292,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     const blocked = await writeGate(c);
     if (blocked) return blocked;
     const album = c.req.param('album');
-    if (!(await adminAlbum(album))) return albumNotFound(c);
+    if (!(await adminAlbum(c, album))) return albumNotFound(c);
     const file = c.req.param('file');
     if (!(await storage.listImages(album)).includes(file)) {
       return c.json({ error: 'Photo not found' }, 404);
@@ -254,7 +313,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     const blocked = await writeGate(c);
     if (blocked) return blocked;
     const album = c.req.param('album');
-    if (!(await adminAlbum(album))) return albumNotFound(c);
+    if (!(await adminAlbum(c, album))) return albumNotFound(c);
     const body: unknown = await c.req.json().catch(() => null);
     if ((body as { confirm?: unknown } | null)?.confirm !== album) {
       return c.json({ error: 'The name you typed does not match' }, 400);
@@ -291,7 +350,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     const blocked = await writeGate(c);
     if (blocked) return blocked;
     const album = c.req.param('album');
-    if (!(await adminAlbum(album))) return albumNotFound(c);
+    if (!(await adminAlbum(c, album))) return albumNotFound(c);
     const body: unknown = await c.req.json().catch(() => null);
     const files = (body as { files?: unknown } | null)?.files;
     if (!Array.isArray(files) || files.length === 0 || files.length > MAX_UPLOAD_FILES) {
@@ -346,7 +405,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
   // Queues view generation + archiving; does not touch access.yaml, so no writeGate.
   app.post('/api/albums/:album/process', async (c) => {
     const album = c.req.param('album');
-    if (!(await adminAlbum(album))) return albumNotFound(c);
+    if (!(await adminAlbum(c, album))) return albumNotFound(c);
     const body: unknown = await c.req.json().catch(() => null);
     const requested = (body as { files?: unknown } | null)?.files;
     let files: string[];
@@ -370,14 +429,14 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
   app.post('/api/albums/:album/analyze', async (c) => {
     if (!ai) return c.json({ error: 'Not found' }, 404);
     const album = c.req.param('album');
-    if (!(await adminAlbum(album))) return albumNotFound(c);
+    if (!(await adminAlbum(c, album))) return albumNotFound(c);
     const files = await ai.analyzer.missing(album, await storage.listImagesFresh(album));
     return c.json({ queued: ai.analyzer.enqueue(album, files) }, 202);
   });
 
   app.post('/api/albums/:album/refresh', async (c) => {
     const album = c.req.param('album');
-    if (!(await adminAlbum(album))) return albumNotFound(c);
+    if (!(await adminAlbum(c, album))) return albumNotFound(c);
     storage.invalidateImages(album);
     storage.invalidateAlbums();
     return c.json({});

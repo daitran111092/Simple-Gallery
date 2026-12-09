@@ -40,6 +40,8 @@ function makeDeps(
     deleteFacesRejects?: boolean;
     images?: Record<string, string[]>;
     users?: [string, string[]][];
+    creators?: string[];
+    owners?: [string, string][];
   } = {},
 ) {
   const images = opts.images ?? IMAGES;
@@ -53,6 +55,8 @@ function makeDeps(
           ['alice@x.com', new Set(['al'])],
           ['bob@x.com', new Set(['al', 'empty'])],
         ]),
+    creators: new Set(opts.creators ?? []),
+    owners: new Map(opts.owners ?? []),
   };
   const readNow = (): PolicyRead =>
     opts.read === 'invalid'
@@ -129,6 +133,7 @@ function makeDeps(
     verify: async (token) => {
       if (token === 't-admin') return 'admin@x.com';
       if (token === 't-alice') return 'alice@x.com';
+      if (token === 't-cara') return 'cara@x.com';
       throw new Error('bad token');
     },
     admin: {
@@ -1083,5 +1088,99 @@ describe('nested albums (admin)', () => {
     const res = await createApp(deps).request('/admin/api/albums/A/B', del('t-admin', { confirm: 'A/B' }));
     expect(res.status).toBe(404);
     expect(spies.deletePrefix).not.toHaveBeenCalled();
+  });
+});
+
+describe('creators', () => {
+  const OWNED: Record<string, string[]> = { al: ['a.jpg'], Cara: ['c.jpg'], 'Cara/Sub': [] };
+  const withCara = (o: Parameters<typeof makeDeps>[0] = {}) =>
+    makeDeps({ images: OWNED, creators: ['cara@x.com'], owners: [['Cara', 'cara@x.com']], ...o });
+  const get = (url: string, token: string) => ({ url, init: { headers: hdr(token) } });
+
+  it('a creator opens Manage and sees only the albums they own', async () => {
+    const { deps } = withCara();
+    const res = await createApp(deps).request('/admin', { headers: hdr('t-cara') });
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).toContain('href="/admin/a/Cara"');
+    expect(body).not.toContain('href="/admin/a/al"');
+    expect(body).not.toContain('id="creators"');
+  });
+
+  it('an admin never sees owned albums in Manage, only a count per creator', async () => {
+    const { deps } = withCara();
+    const body = await (await createApp(deps).request('/admin', { headers: hdr('t-admin') })).text();
+    expect(body).toContain('href="/admin/a/al"');
+    expect(body).not.toContain('/admin/a/Cara');
+    expect(body).toMatch(/id="creators"[\s\S]*cara@x.com[\s\S]*1 album/);
+  });
+
+  it('owned album routes 404 for an admin and work for the owner', async () => {
+    const { deps } = withCara();
+    const app = createApp(deps);
+    for (const { url, init } of [get('/admin/a/Cara', 't-admin'), get('/admin/a/Cara/Sub', 't-admin')]) {
+      expect((await app.request(url, init)).status, url).toBe(404);
+    }
+    expect((await app.request('/admin/api/albums/Cara/viewers', post('t-admin', { email: 'z@x.com' }))).status).toBe(404);
+    expect((await app.request('/admin/a/Cara/Sub', { headers: hdr('t-cara') })).status).toBe(200);
+    expect((await app.request('/admin/a/al', { headers: hdr('t-cara') })).status).toBe(404);
+  });
+
+  it('a creator creating a top-level album records ownership before the S3 marker', async () => {
+    const { deps, spies, mutated, log } = withCara();
+    spies.createAlbumMarker.mockImplementation(async () => {
+      log.push('marker');
+    });
+    const res = await createApp(deps).request('/admin/api/albums', post('t-cara', { name: 'Cara 2' }));
+    expect(res.status).toBe(201);
+    expect(mutated.policy!.owners!.get('Cara 2')).toBe('cara@x.com');
+    expect(log.indexOf('update')).toBeLessThan(log.indexOf('marker'));
+  });
+
+  it('a failed ownership write creates nothing', async () => {
+    const { deps, spies } = withCara({ edit: 'conflict' });
+    const res = await createApp(deps).request('/admin/api/albums', post('t-cara', { name: 'Cara 2' }));
+    expect(res.status).toBe(409);
+    expect(spies.createAlbumMarker).not.toHaveBeenCalled();
+  });
+
+  it('a creator may add sub-albums only under albums they own', async () => {
+    const { deps, spies } = withCara();
+    const app = createApp(deps);
+    expect((await app.request('/admin/api/albums', post('t-cara', { name: 'Cara/New' }))).status).toBe(201);
+    expect(spies.update).not.toHaveBeenCalled();
+    expect((await app.request('/admin/api/albums', post('t-cara', { name: 'al/New' }))).status).toBe(404);
+    expect((await app.request('/admin/api/albums', post('t-admin', { name: 'Cara/X' }))).status).toBe(404);
+  });
+
+  it('a creator creating a/b with a brand-new top level owns the top level', async () => {
+    const { deps, mutated } = withCara();
+    expect((await createApp(deps).request('/admin/api/albums', post('t-cara', { name: 'Fresh/Day' }))).status).toBe(201);
+    expect(mutated.policy!.owners!.get('Fresh')).toBe('cara@x.com');
+  });
+
+  it('an admin creating a top-level album leaves it unowned', async () => {
+    const { deps, spies } = withCara();
+    expect((await createApp(deps).request('/admin/api/albums', post('t-admin', { name: 'Mine' }))).status).toBe(201);
+    expect(spies.update).not.toHaveBeenCalled();
+  });
+
+  it('only admins add and remove creators', async () => {
+    const { deps, mutated } = withCara();
+    const app = createApp(deps);
+    const add = await app.request('/admin/api/creators', post('t-admin', { email: ' Dan@X.com ' }));
+    expect(add.status).toBe(200);
+    expect(await add.json()).toEqual({ creators: ['cara@x.com', 'dan@x.com'] });
+    expect((await app.request('/admin/api/creators', post('t-cara', { email: 'e@x.com' }))).status).toBe(404);
+    expect((await app.request('/admin/api/creators', post('t-admin', { email: 'nope' }))).status).toBe(400);
+    const rm = await app.request(`/admin/api/creators/${encodeURIComponent('cara@x.com')}`, del('t-admin'));
+    expect(rm.status).toBe(200);
+    expect(mutated.policy!.creators!.has('cara@x.com')).toBe(false);
+    expect(mutated.policy!.owners!.get('Cara')).toBe('cara@x.com');
+  });
+
+  it('a viewer who is neither admin nor creator still gets 404 on Manage', async () => {
+    const { deps } = withCara();
+    expect((await createApp(deps).request('/admin', { headers: hdr('t-alice') })).status).toBe(404);
   });
 });

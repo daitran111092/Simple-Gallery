@@ -16,13 +16,16 @@ export function adminListPage(
   /** Albums in tree order (parents right before their sub-albums). */
   rows: { album: string; depth: number; photos: number; viewers: number }[],
   banner: string | null,
+  /** Admins only: creators with the number of albums each owns (their albums are never listed). */
+  creators?: { email: string; albums: number }[],
 ): HtmlEscapedString {
+  const off = banner === null ? '' : html` disabled`;
   const body = html`<h1>Manage albums</h1>
 ${banner === null ? '' : html`<p class="banner" role="alert">${banner}</p>`}
 <p id="admin-message" class="admin-message" role="status" hidden></p>
 <form id="create-album" class="admin-form">
-<input name="name" maxlength="300" required placeholder="New album name (Parent/Child for a sub-album)" autocomplete="off"${banner === null ? '' : html` disabled`}>
-<button type="submit"${banner === null ? '' : html` disabled`}>Create album</button>
+<input name="name" maxlength="300" required placeholder="New album name (Parent/Child for a sub-album)" autocomplete="off"${off}>
+<button type="submit"${off}>Create album</button>
 </form>
 ${rows.length === 0
   ? html`<p class="empty">No albums yet.</p>`
@@ -30,7 +33,24 @@ ${rows.length === 0
 ${rows.map(
   (r) => html`<li><a class="admin-row depth-${Math.min(r.depth, 6)}" href="${albumUrl('admin/a', r.album)}"><span class="name">${lastSegment(r.album)}</span> <span class="count">${plural(r.photos, 'photo')}</span> <span class="count">${plural(r.viewers, 'viewer')}</span></a></li>
 `,
-)}</ul>`}`;
+)}</ul>`}
+${creators === undefined
+  ? ''
+  : html`<section id="creators">
+<h2>Creators</h2>
+<p class="empty">Creators make and share their own albums. You don't see those albums unless they share them with you.</p>
+${creators.length === 0
+  ? ''
+  : html`<ul class="viewer-list creator-list">
+${creators.map(
+  (cr) => html`<li data-email="${cr.email}"><span class="email">${cr.email}</span> <span class="count">${plural(cr.albums, 'album')}</span> <button type="button" class="remove-creator"${off}>Remove</button></li>
+`,
+)}</ul>`}
+<form id="add-creator" class="admin-form">
+<input name="email" type="email" required placeholder="name@gmail.com" autocomplete="off"${off}>
+<button type="submit"${off}>Add creator</button>
+</form>
+</section>`}`;
   return layout('Manage albums', email, body, ADMIN_LAYOUT);
 }
 

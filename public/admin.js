@@ -51,18 +51,26 @@
     return e;
   }
 
-  // ---- Create album (admin list page) ----
-  var createForm = document.getElementById('create-album');
-  if (createForm) {
-    createForm.addEventListener('submit', function (ev) {
+  /** Admin page URL of an album path, its slashes kept literal. */
+  function adminAlbumUrl(album) {
+    return '/admin/a/' + album.split('/').map(encodeURIComponent).join('/');
+  }
+
+  // ---- Create album (list page) and sub-album (album page) ----
+  ['create-album', 'create-sub-album'].forEach(function (id) {
+    var form = document.getElementById(id);
+    if (!form) return;
+    var parent = form.getAttribute('data-parent');
+    form.addEventListener('submit', function (ev) {
       ev.preventDefault();
-      var name = createForm.elements.name.value.trim();
+      // "Trip / Day 1" → "Trip/Day 1": spaces around a slash are not part of a name.
+      var name = form.elements.name.value.split('/').map(function (s) { return s.trim(); }).join('/');
       if (!name) return;
-      api('POST', API, { name: name }).then(function (data) {
-        location.href = '/admin/a/' + encodeURIComponent(data.album);
+      api('POST', API, { name: parent ? parent + '/' + name : name }).then(function (data) {
+        location.href = adminAlbumUrl(data.album);
       }).catch(swallow);
     });
-  }
+  });
 
   // ---- Viewers ----
   var viewersSection = document.getElementById('viewers');
@@ -71,7 +79,7 @@
     var addForm = document.getElementById('add-viewer');
 
     var renderViewers = function (viewers) {
-      var list = viewersSection.querySelector('.viewer-list');
+      var list = viewersSection.querySelector('.viewer-list:not(.inherited)');
       var empty = viewersSection.querySelector('.empty');
       if (!viewers.length) {
         if (list) list.remove();
@@ -147,8 +155,10 @@
   var dangerSection = document.getElementById('danger');
   if (deleteBtn && dangerSection) {
     var dangerAlbum = dangerSection.getAttribute('data-album');
+    var subCount = Number(dangerSection.getAttribute('data-sub-albums') || 0);
     deleteBtn.addEventListener('click', function () {
-      var typed = prompt('Type the album name to confirm deleting it');
+      var also = subCount > 0 ? ' and its ' + subCount + ' sub-album' + (subCount === 1 ? '' : 's') : '';
+      var typed = prompt('Type "' + dangerAlbum + '" to confirm deleting this album' + also);
       if (typed === null) return;
       if (typed !== dangerAlbum) {
         showMessage('The name you typed does not match');

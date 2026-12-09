@@ -218,8 +218,11 @@ export function createApp(deps: Deps): Hono<Env> {
     return notFound(c);
   });
 
-  app.get('/thumb/:album{.+}/:file', async (c) => {
-    const { album, file } = c.req.param();
+  /** Album page routes take `<album path>/<file>` as one param (album slashes literal or %2F); files hold no '/'. */
+  const photoParam = (c: Context<Env>) => splitKey(c.req.param('key') ?? '');
+
+  app.get('/thumb/:key{.+}', async (c) => {
+    const { album, file } = photoParam(c);
     if (!(await guard(c.var.email, album, file))) return notFound(c);
     return sendThumb(c, album, file);
   });
@@ -227,7 +230,7 @@ export function createApp(deps: Deps): Hono<Env> {
   // 2560px viewing copy (generated on demand); falls back to the original when
   // there is no copy to make (non-JPG, missing or undecodable original).
   const sendView = async (c: Context<Env>) => {
-    const { album, file } = c.req.param();
+    const { album, file } = photoParam(c);
     if (!(await guard(c.var.email, album, file))) return notFound(c);
     let hasView = false;
     if (isJpeg(file)) {
@@ -241,11 +244,11 @@ export function createApp(deps: Deps): Hono<Env> {
     return c.redirect(await storage.presignGet(key), 302);
   };
 
-  app.get('/view/:album{.+}/:file', sendView);
-  app.get('/photo/:album{.+}/:file', sendView);
+  app.get('/view/:key{.+}', sendView);
+  app.get('/photo/:key{.+}', sendView);
 
-  app.get('/download/:album{.+}/:file', async (c) => {
-    const { album, file } = c.req.param();
+  app.get('/download/:key{.+}', async (c) => {
+    const { album, file } = photoParam(c);
     if (!(await guard(c.var.email, album, file))) return notFound(c);
     return c.redirect(await storage.presignGet(originalKey(cfg, album, file), 600, file), 302);
   });

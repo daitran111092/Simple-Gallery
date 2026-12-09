@@ -19,7 +19,7 @@ const baseCfg: Config = {
   port: 3000,
 };
 
-const images: Record<string, string[]> = {
+const IMAGES: Record<string, string[]> = {
   al: ['a.jpg', 'b.png'],
   empty: [],
   [WEIRD]: ['ảnh 50%.jpg', 'x.png'],
@@ -38,16 +38,21 @@ function makeDeps(
     missingRejects?: boolean;
     faces?: boolean;
     deleteFacesRejects?: boolean;
+    images?: Record<string, string[]>;
+    users?: [string, string[]][];
   } = {},
 ) {
+  const images = opts.images ?? IMAGES;
   const log: string[] = [];
   const mutated: { policy: Policy | null } = { policy: null };
   let policy: Policy = {
     admins: new Set(['admin@x.com']),
-    users: new Map([
-      ['alice@x.com', new Set(['al'])],
-      ['bob@x.com', new Set(['al', 'empty'])],
-    ]),
+    users: opts.users
+      ? new Map(opts.users.map(([e, a]) => [e, new Set(a)]))
+      : new Map([
+          ['alice@x.com', new Set(['al'])],
+          ['bob@x.com', new Set(['al', 'empty'])],
+        ]),
   };
   const readNow = (): PolicyRead =>
     opts.read === 'invalid'
@@ -1003,5 +1008,80 @@ describe('POST create album ${ guard', () => {
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({ error: 'Invalid album name' });
     expect(spies.createAlbumMarker).not.toHaveBeenCalled();
+  });
+});
+
+describe('nested albums (admin)', () => {
+  const NESTED: Record<string, string[]> = { A: ['a.jpg'], 'A/B': ['b.jpg'], 'A/B/C': [], Z: [] };
+  const USERS: [string, string[]][] = [['amy@x.com', ['A']], ['bob@x.com', ['A/B']], ['cat@x.com', ['A/B/C', 'Z']]];
+  const nested = (o: Parameters<typeof makeDeps>[0] = {}) => makeDeps({ images: NESTED, users: USERS, ...o });
+
+  it('lists albums as a tree with literal-slash links', async () => {
+    const { deps } = nested();
+    const body = await (await createApp(deps).request('/admin', { headers: hdr('t-admin') })).text();
+    expect(body).toContain('href="/admin/a/A/B/C"');
+    expect(body).toMatch(/class="admin-row depth-2" href="\/admin\/a\/A\/B\/C"><span class="name">C<\/span>/);
+  });
+
+  it('creates an album from a path', async () => {
+    const { deps, spies } = nested();
+    const res = await createApp(deps).request('/admin/api/albums', post('t-admin', { name: 'A/New' }));
+    expect(res.status).toBe(201);
+    expect(spies.createAlbumMarker).toHaveBeenCalledWith('A/New');
+  });
+
+  it('album page shows sub-albums, a sub-album form and viewers inherited from parents', async () => {
+    const { deps } = nested();
+    const body = await (await createApp(deps).request('/admin/a/A/B', { headers: hdr('t-admin') })).text();
+    expect(body).toContain('id="create-sub-album"');
+    expect(body).toContain('href="/admin/a/A/B/C"');
+    expect(body).toContain('<span class="email">bob@x.com</span>');
+    expect(body).toMatch(/amy@x.com<\/span> <span class="via">via <a href="\/admin\/a\/A">A<\/a>/);
+    expect(body).not.toContain('cat@x.com');
+    expect(body).toContain('data-sub-albums="1"');
+  });
+
+  it('grants a viewer on a sub-album addressed as one encoded segment', async () => {
+    const { deps, mutated } = nested();
+    const res = await createApp(deps).request(`/admin/api/albums/${encodeURIComponent('A/B')}/viewers`, post('t-admin', { email: 'dan@x.com' }));
+    expect(res.status).toBe(200);
+    expect([...mutated.policy!.users.get('dan@x.com')!]).toEqual(['A/B']);
+  });
+
+  it('deletes a photo of a sub-album', async () => {
+    const { deps, spies } = nested();
+    const res = await createApp(deps).request(`/admin/api/albums/${encodeURIComponent('A/B')}/photos/b.jpg`, del('t-admin'));
+    expect(res.status).toBe(200);
+    expect(spies.deleteKeys).toHaveBeenCalledWith(['A/B/b.jpg', '_thumbs/A/B/b.jpg.webp', '_views/A/B/b.jpg']);
+  });
+
+  it('deleting an album deletes its sub-albums: grants, data, queue and faces (deepest first)', async () => {
+    const { deps, spies, mutated } = nested({ ai: true, faces: true });
+    const res = await createApp(deps).request(`/admin/api/albums/A`, del('t-admin', { confirm: 'A' }));
+    expect(res.status).toBe(200);
+    expect([...mutated.policy!.users.keys()]).toEqual(['cat@x.com']);
+    expect([...mutated.policy!.users.get('cat@x.com')!]).toEqual(['Z']);
+    expect(spies.deletePrefix.mock.calls.map(([p]) => p)).toEqual(['A/', '_thumbs/A/', '_views/A/']);
+    for (const a of ['A', 'A/B', 'A/B/C']) {
+      expect(spies.invalidateImages).toHaveBeenCalledWith(a);
+      expect(spies.forget).toHaveBeenCalledWith(a);
+    }
+    expect(spies.faceIdsOf.mock.calls.map(([a]) => a)).toEqual(['A/B/C', 'A/B', 'A']);
+    expect(spies.remove).toHaveBeenCalledWith('A');
+  });
+
+  it('never deletes a parent when a sub-album is deleted', async () => {
+    const { deps, spies } = nested();
+    const res = await createApp(deps).request(`/admin/api/albums/${encodeURIComponent('A/B')}`, del('t-admin', { confirm: 'A/B' }));
+    expect(res.status).toBe(200);
+    expect(spies.deletePrefix.mock.calls.map(([p]) => p)).toEqual(['A/B/', '_thumbs/A/B/', '_views/A/B/']);
+    expect(spies.invalidateImages).not.toHaveBeenCalledWith('A');
+  });
+
+  it('a literal-slash album delete URL never deletes anything', async () => {
+    const { deps, spies } = nested();
+    const res = await createApp(deps).request('/admin/api/albums/A/B', del('t-admin', { confirm: 'A/B' }));
+    expect(res.status).toBe(404);
+    expect(spies.deletePrefix).not.toHaveBeenCalled();
   });
 });

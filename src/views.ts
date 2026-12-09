@@ -8,9 +8,9 @@ type Html = HtmlEscapedString | Promise<HtmlEscapedString>;
 
 export const path = (...segs: string[]): string => '/' + segs.map(encodeURIComponent).join('/');
 
-/** URL of an album route with the album path's slashes kept literal: `/thumb/A/B/x.jpg`. */
+/** URL of an album route (a literal like `thumb` or `admin/a`) with the album path's slashes kept literal: `/thumb/A/B/x.jpg`. */
 export const albumUrl = (route: string, album: string, file?: string): string =>
-  path(route, ...album.split('/'), ...(file === undefined ? [] : [file]));
+  `/${route}${path(...album.split('/'), ...(file === undefined ? [] : [file]))}`;
 
 const lastSegment = (album: string): string => album.slice(album.lastIndexOf('/') + 1);
 

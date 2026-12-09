@@ -1,6 +1,8 @@
 import { html } from 'hono/html';
 import type { HtmlEscapedString } from 'hono/utils/html';
-import { layout, path } from '../views.js';
+import { albumLabel, albumUrl, layout } from '../views.js';
+
+const lastSegment = (album: string): string => album.slice(album.lastIndexOf('/') + 1);
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -11,21 +13,22 @@ const banners = (banner: string | null) =>
 
 export function adminListPage(
   email: string,
-  rows: { album: string; photos: number; viewers: number }[],
+  /** Albums in tree order (parents right before their sub-albums). */
+  rows: { album: string; depth: number; photos: number; viewers: number }[],
   banner: string | null,
 ): HtmlEscapedString {
   const body = html`<h1>Manage albums</h1>
 ${banner === null ? '' : html`<p class="banner" role="alert">${banner}</p>`}
 <p id="admin-message" class="admin-message" role="status" hidden></p>
 <form id="create-album" class="admin-form">
-<input name="name" maxlength="100" required placeholder="New album name" autocomplete="off"${banner === null ? '' : html` disabled`}>
+<input name="name" maxlength="300" required placeholder="New album name (Parent/Child for a sub-album)" autocomplete="off"${banner === null ? '' : html` disabled`}>
 <button type="submit"${banner === null ? '' : html` disabled`}>Create album</button>
 </form>
 ${rows.length === 0
   ? html`<p class="empty">No albums yet.</p>`
   : html`<ul class="admin-albums">
 ${rows.map(
-  (r) => html`<li><a class="admin-row" href="${path('admin', 'a', r.album)}"><span class="name">${r.album}</span> <span class="count">${plural(r.photos, 'photo')}</span> <span class="count">${plural(r.viewers, 'viewer')}</span></a></li>
+  (r) => html`<li><a class="admin-row depth-${Math.min(r.depth, 6)}" href="${albumUrl('admin/a', r.album)}"><span class="name">${lastSegment(r.album)}</span> <span class="count">${plural(r.photos, 'photo')}</span> <span class="count">${plural(r.viewers, 'viewer')}</span></a></li>
 `,
 )}</ul>`}`;
   return layout('Manage albums', email, body, ADMIN_LAYOUT);
@@ -39,11 +42,14 @@ export function adminAlbumPage(
   banner: string | null,
   pending: number,
   unanalyzed: number | 'unavailable' = 0,
+  tree: { inherited: { email: string; from: string }[]; subAlbums: string[] } = { inherited: [], subAlbums: [] },
 ): HtmlEscapedString {
   const off = banner === null ? '' : html` disabled`;
+  const depth = album.split('/').length;
+  const children = tree.subAlbums.filter((a) => a.split('/').length === depth + 1);
   const body = html`<p><a href="/admin">← Manage albums</a></p>
-<h1>${album}</h1>
-<p><a href="${path('a', album)}">View album</a></p>
+<h1>${albumLabel(album)}</h1>
+<p><a href="${albumUrl('a', album)}">View album</a></p>
 ${banners(banner)}
 <p id="admin-message" class="admin-message" role="status" hidden></p>
 <section id="viewers" data-album="${album}">
@@ -58,6 +64,26 @@ ${viewers.map(
 <form id="add-viewer" class="admin-form">
 <input name="email" type="email" required placeholder="name@gmail.com" autocomplete="off"${off}>
 <button type="submit"${off}>Add viewer</button>
+</form>
+${tree.inherited.length === 0
+  ? ''
+  : html`<p class="pending"><span>Also see this album through a parent album:</span></p>
+<ul class="viewer-list inherited">
+${tree.inherited.map(
+  (v) => html`<li><span class="email">${v.email}</span> <span class="via">via <a href="${albumUrl('admin/a', v.from)}">${albumLabel(v.from)}</a></span></li>
+`,
+)}</ul>`}
+</section>
+<section id="sub-albums">
+<h2>Sub-albums</h2>
+${children.length === 0
+  ? html`<p class="empty">No sub-albums yet.</p>`
+  : html`<ul class="admin-albums">
+${children.map((a) => html`<li><a class="admin-row" href="${albumUrl('admin/a', a)}"><span class="name">${lastSegment(a)}</span></a></li>
+`)}</ul>`}
+<form id="create-sub-album" class="admin-form" data-parent="${album}">
+<input name="name" maxlength="100" required placeholder="New sub-album name" autocomplete="off"${off}>
+<button type="submit"${off}>Create sub-album</button>
 </form>
 </section>
 <section id="upload" data-album="${album}">
@@ -80,13 +106,13 @@ ${files.length === 0
   ? html`<p class="empty">No photos yet.</p>`
   : html`<div class="grid">
 ${files.map(
-  (f) => html`<div class="item" data-file="${f}"><img loading="lazy" src="${path('thumb', album, f)}" alt="${f}"><button type="button" class="delete-photo"${off}>Delete photo</button></div>
+  (f) => html`<div class="item" data-file="${f}"><img loading="lazy" src="${albumUrl('thumb', album, f)}" alt="${f}"><button type="button" class="delete-photo"${off}>Delete photo</button></div>
 `,
 )}</div>`}
 </section>
-<section id="danger" data-album="${album}">
+<section id="danger" data-album="${album}" data-sub-albums="${tree.subAlbums.length}">
 <h2>Danger zone</h2>
 <button type="button" id="delete-album" class="danger"${off}>Delete album</button>
 </section>`;
-  return layout(album, email, body, ADMIN_LAYOUT);
+  return layout(lastSegment(album), email, body, ADMIN_LAYOUT);
 }

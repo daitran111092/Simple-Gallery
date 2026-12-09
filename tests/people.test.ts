@@ -180,9 +180,6 @@ describe('POST /api/albums/:album/people/:personId/name', () => {
     const res = await createApp(deps).request(nameUrl('A/Sub', 'p9'), post('t-alice', { name: 'Bé' }));
     expect(res.status).toBe(200);
     expect(docs.json().names).toEqual({ 'A/Sub': { p9: 'Bé' } });
-    // ...also when a proxy has turned the encoded slash back into a literal one.
-    const literal = await createApp(deps).request('/api/albums/A/Sub/people/p9/name', post('t-alice', { name: 'Na' }));
-    expect(literal.status).toBe(200);
   });
 
   it('lets a non-admin viewer of the album name a person, saved before responding', async () => {

@@ -9,6 +9,7 @@ import type { FaceRecognizer } from '../faces/recognizer.js';
 import { clearFacesOf } from '../faces/setup.js';
 import {
   grantViewer,
+  inheritedViewersOf,
   isAdmin,
   removeAlbum,
   revokeViewer,
@@ -17,7 +18,7 @@ import {
   type PolicyRead,
 } from '../access.js';
 import type { EditResult } from '../policy-editor.js';
-import { accessKey, albumPrefix, isAlbumName, isImageFile, isValidNewAlbumName, isSafeName, originalKey, thumbKey, thumbsPrefix, viewKey, viewsPrefix } from '../keys.js';
+import { accessKey, albumPrefix, isAlbumName, isWithin, isImageFile, isValidNewAlbumName, isSafeName, originalKey, thumbKey, thumbsPrefix, viewKey, viewsPrefix } from '../keys.js';
 import { notFoundPage } from '../views.js';
 import { requireSameOrigin } from '../same-origin.js';
 import { adminAlbumPage, adminListPage } from './views.js';
@@ -155,6 +156,7 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     const rows = await Promise.all(
       albums.map(async (album) => ({
         album,
+        depth: album.split('/').length - 1,
         photos: (await storage.listImages(album)).length,
         viewers: viewersOf(policy, album).length,
       })),
@@ -176,11 +178,14 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     return c.json({ album: name }, 201);
   });
 
-  app.get('/a/:album', async (c) => {
+  app.get('/a/:album{.+}', async (c) => {
     const album = c.req.param('album');
     if (!(await adminAlbum(album))) return c.html(notFoundPage(), 404);
     const read = await policies.readForWrite();
-    const viewers = viewersOf(read.state === 'ok' ? read.policy : null, album);
+    const policy = read.state === 'ok' ? read.policy : null;
+    const viewers = viewersOf(policy, album);
+    const inherited = inheritedViewersOf(policy, album).filter((v) => !viewers.includes(v.email));
+    const subAlbums = (await storage.listAlbums()).filter((a) => a !== album && isWithin(a, album));
     const files = await storage.listImages(album);
     const pending = (await processor.pending(album)).length;
     // Photos with a caption or face step still missing. The album page is where photos are deleted and
@@ -194,7 +199,9 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
         unanalyzed = 'unavailable';
       }
     }
-    return c.html(adminAlbumPage(c.var.email, album, viewers, files, banner(read), pending, unanalyzed));
+    return c.html(
+      adminAlbumPage(c.var.email, album, viewers, files, banner(read), pending, unanalyzed, { inherited, subAlbums }),
+    );
   });
 
   app.post('/api/albums/:album/viewers', async (c) => {
@@ -255,17 +262,24 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     if (accessKey(cfg).startsWith(albumPrefix(cfg, album))) {
       return c.json({ error: 'Cannot delete the folder that holds access.yaml' }, 409);
     }
+    // The album and its sub-albums, deepest first: a parent's face cleanup only sees its own faces.
+    const doomed = (await storage.listAlbums())
+      .filter((a) => isWithin(a, album))
+      .sort((a, b) => b.split('/').length - a.split('/').length);
     // Grants first: a failed/conflicting policy write must leave the data untouched.
     const failed = editFailure(c, await deps.editor.update((p) => removeAlbum(p, album)));
     if (failed) return failed;
+    // The prefixes hold the sub-albums' objects too.
     await storage.deletePrefix(albumPrefix(cfg, album));
     await storage.deletePrefix(thumbsPrefix(cfg, album));
     await storage.deletePrefix(viewsPrefix(cfg, album));
     storage.invalidateAlbums();
-    storage.invalidateImages(album);
-    processor.forget(album);
-    await dropFromIndex(album);
-    await dropFaces(album);
+    for (const a of doomed) {
+      storage.invalidateImages(a);
+      processor.forget(a);
+    }
+    await dropFromIndex(album); // removes the sub-albums' entries too ("album/" prefix)
+    for (const a of doomed) await dropFaces(a);
     return c.json({});
   });
 

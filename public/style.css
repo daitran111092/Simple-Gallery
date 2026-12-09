@@ -245,3 +245,10 @@ main .people button.rename { padding: 0; width: 28px; height: 28px; flex: none; 
 .filter { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; margin: 0 0 16px; font: 600 18px var(--display); }
 .filter a { font: 500 14px var(--ui); color: var(--lav); text-decoration: none; }
 .filter a:hover, .filter a:focus-visible { color: var(--star); outline: none; }
+
+/* ─── Nested albums (admin) ─── */
+.admin-row.depth-1 { margin-left: 24px; } .admin-row.depth-2 { margin-left: 48px; } .admin-row.depth-3 { margin-left: 72px; }
+.admin-row.depth-4 { margin-left: 96px; } .admin-row.depth-5 { margin-left: 120px; } .admin-row.depth-6 { margin-left: 144px; }
+.viewer-list.inherited .email { opacity: .75; }
+.viewer-list .via { font-size: 13px; color: var(--lav); }
+.viewer-list .via a { color: var(--lav); }

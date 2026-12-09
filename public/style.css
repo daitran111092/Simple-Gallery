@@ -93,6 +93,10 @@ main .search input::-webkit-search-cancel-button { filter: invert(.7); }
   color: var(--text); background: linear-gradient(transparent, rgba(10,8,32,.85)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
 
 /* ─── Album list: tilted cards ─── */
+.crumbs { margin: 0 0 6px; font: 500 14px var(--ui); color: var(--lav); overflow-wrap: anywhere; }
+.crumbs a { color: var(--lav); text-decoration: none; }
+.crumbs a:hover, .crumbs a:focus-visible { color: var(--star); outline: none; }
+h1 + .albums { margin-bottom: 30px; }
 .albums { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 26px; }
 .album { --r: -1.5deg; position: relative; display: flex; flex-direction: column; overflow: hidden; border-radius: 16px; text-decoration: none;
   background: #15113a; border: 1px solid var(--line); box-shadow: 0 10px 30px rgba(0,0,0,.35);

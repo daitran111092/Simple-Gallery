@@ -46,7 +46,7 @@ export function peopleRoutes(deps: PeopleDeps): Hono<Env> {
     });
   });
 
-  app.post('/api/albums/:album/people/:personId/name', requireSameOrigin(cfg), async (c) => {
+  app.post('/api/albums/:album{.+}/people/:personId/name', requireSameOrigin(cfg), async (c) => {
     const faces = deps.faces?.();
     if (!faces) return notFoundJson(c);
     const { album, personId } = c.req.param();

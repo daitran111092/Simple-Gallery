@@ -6,7 +6,7 @@ import type { Processor } from './processor.js';
 import type { Policy } from './access.js';
 import { allowedAlbums, canView, isAdmin } from './access.js';
 import { authMiddleware, type VerifyFn } from './auth.js';
-import { isAlbumName, isSafeName, originalKey, splitKey, viewKey } from './keys.js';
+import { ancestorsOf, isAlbumName, isSafeName, isWithin, originalKey, splitKey, viewKey } from './keys.js';
 import { isJpeg } from './renditions.js';
 import { albumListPage, albumPage, notFoundPage, searchPage } from './views.js';
 import type { SearchHit, Searcher } from './ai/searcher.js';
@@ -90,7 +90,10 @@ export function createApp(deps: Deps): Hono<Env> {
   app.get('/', async (c) => {
     const email = c.var.email;
     const policy = await policies.get();
-    const albums = allowedAlbums(policy, email, await storage.listAlbums(), cfg.adminEmails);
+    const visible = allowedAlbums(policy, email, await storage.listAlbums(), cfg.adminEmails);
+    const seen = new Set(visible);
+    // Sub-albums are reached from their parent's page; only albums with no visible parent are listed here.
+    const albums = visible.filter((a) => !ancestorsOf(a).some((p) => seen.has(p)));
     return c.html(albumListPage(email, albums, isAdmin(policy, email, cfg.adminEmails), deps.search !== undefined));
   });
 
@@ -161,11 +164,21 @@ export function createApp(deps: Deps): Hono<Env> {
     }
   });
 
-  app.get('/a/:album', async (c) => {
+  /** Sub-albums of `album` (all viewable once `album` is), parents before children. */
+  const subAlbumsOf = async (album: string): Promise<string[]> =>
+    (await storage.listAlbums()).filter((a) => a !== album && isWithin(a, album));
+
+  app.get('/a/:album{.+}', async (c) => {
     const album = c.req.param('album');
     const files = await guard(c.var.email, album);
     if (!files) return notFound(c);
-    const admin = isAdmin(await policies.get(), c.var.email, cfg.adminEmails);
+    const policy = await policies.get();
+    const admin = isAdmin(policy, c.var.email, cfg.adminEmails);
+    const depth = album.split('/').length;
+    const nav = {
+      parents: ancestorsOf(album).map((a) => ({ album: a, visible: canView(policy, c.var.email, a, cfg.adminEmails) })),
+      children: (await subAlbumsOf(album)).filter((a) => a.split('/').length === depth + 1),
+    };
     // People are best effort: a faces failure never takes the album page down.
     let people: Person[] = [];
     const faces = deps.faces?.();
@@ -189,17 +202,23 @@ export function createApp(deps: Deps): Hono<Env> {
         console.error(`person filter failed for ${album}`, err);
       }
     }
-    return c.html(albumPage(c.var.email, album, shown, admin, people, filter));
+    return c.html(albumPage(c.var.email, album, shown, admin, people, filter, nav));
   });
 
-  app.get('/cover/:album', async (c) => {
+  // First own photo, else the first photo of a sub-album (depth-first).
+  app.get('/cover/:album{.+}', async (c) => {
     const album = c.req.param('album');
     const files = await guard(c.var.email, album);
-    if (!files || files.length === 0) return notFound(c);
-    return sendThumb(c, album, files[0]!);
+    if (!files) return notFound(c);
+    if (files.length > 0) return sendThumb(c, album, files[0]!);
+    for (const sub of await subAlbumsOf(album)) {
+      const subFiles = await storage.listImages(sub);
+      if (subFiles.length > 0) return sendThumb(c, sub, subFiles[0]!);
+    }
+    return notFound(c);
   });
 
-  app.get('/thumb/:album/:file', async (c) => {
+  app.get('/thumb/:album{.+}/:file', async (c) => {
     const { album, file } = c.req.param();
     if (!(await guard(c.var.email, album, file))) return notFound(c);
     return sendThumb(c, album, file);
@@ -222,10 +241,10 @@ export function createApp(deps: Deps): Hono<Env> {
     return c.redirect(await storage.presignGet(key), 302);
   };
 
-  app.get('/view/:album/:file', sendView);
-  app.get('/photo/:album/:file', sendView);
+  app.get('/view/:album{.+}/:file', sendView);
+  app.get('/photo/:album{.+}/:file', sendView);
 
-  app.get('/download/:album/:file', async (c) => {
+  app.get('/download/:album{.+}/:file', async (c) => {
     const { album, file } = c.req.param();
     if (!(await guard(c.var.email, album, file))) return notFound(c);
     return c.redirect(await storage.presignGet(originalKey(cfg, album, file), 600, file), 302);

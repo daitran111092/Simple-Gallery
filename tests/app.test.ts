@@ -20,7 +20,7 @@ const WEIRD = 'Đà Lạt #1 + bạn';
 const WEIRD_FILE = 'ảnh 50%.jpg';
 const XSS = '<script>alert(1)';
 
-const images: Record<string, string[]> = {
+const IMAGES: Record<string, string[]> = {
   al: ['a.jpg', 'b.png'],
   empty: [],
   secret: ['s.jpg'],
@@ -28,10 +28,13 @@ const images: Record<string, string[]> = {
   [XSS]: [],
 };
 
-function makeDeps(overrides: { thumb?: Buffer | null; view?: boolean } = {}) {
+function makeDeps(
+  overrides: { thumb?: Buffer | null; view?: boolean; images?: Record<string, string[]>; grants?: string[] } = {},
+) {
+  const images = overrides.images ?? IMAGES;
   const policy: Policy = {
     admins: new Set(),
-    users: new Map([['alice@x.com', new Set(['al', 'empty', WEIRD, XSS])]]),
+    users: new Map([['alice@x.com', new Set(overrides.grants ?? ['al', 'empty', WEIRD, XSS])]]),
   };
   const listImages = vi.fn(async (album: string) => images[album] ?? []);
   const getOrCreate = vi.fn(async (_album: string, _file: string) =>
@@ -195,7 +198,7 @@ describe('guard', () => {
     expect(presignGet).not.toHaveBeenCalled();
     expect(ensureView).not.toHaveBeenCalled();
     expect(getOrCreate).not.toHaveBeenCalled();
-    for (const [album] of listImages.mock.calls) expect(Object.keys(images)).toContain(album);
+    for (const [album] of listImages.mock.calls) expect(Object.keys(IMAGES)).toContain(album);
   });
 
   it('never lists images for an unchecked album name, even for admins', async () => {
@@ -758,5 +761,83 @@ describe('name-aware search', () => {
     const { deps, search } = await withNames();
     await createApp({ ...deps, faces: () => undefined }).request('/search?q=Mon', alice);
     expect(search.mock.calls[0]![0]).toBe('Mon');
+  });
+});
+
+describe('nested albums', () => {
+  const NESTED: Record<string, string[]> = {
+    Family: ['f.jpg'],
+    'Family/2024': [],
+    'Family/2024/Đà Lạt': ['d.jpg'],
+    'Family/2025': ['e.jpg'],
+    Work: ['w.jpg'],
+  };
+  const nested = (grants: string[]) => createApp(makeDeps({ images: NESTED, grants }).deps);
+
+  it('home lists only the top-most visible albums, labelled with their path', async () => {
+    const body = await (await nested(['Family', 'Family/2024/Đà Lạt']).request('/', alice)).text();
+    expect(body).toContain('href="/a/Family"');
+    expect(body).not.toContain('href="/a/Family/2024"');
+    const only = await (await nested(['Family/2024']).request('/', alice)).text();
+    expect(only).toContain('href="/a/Family/2024"');
+    expect(only).toContain('Family › 2024');
+    expect(only).not.toContain('href="/a/Family"');
+  });
+
+  it('album page shows its sub-albums and own photos', async () => {
+    const res = await nested(['Family']).request('/a/Family', alice);
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).toContain('href="/a/Family/2024"');
+    expect(body).toContain('href="/a/Family/2025"');
+    expect(body).not.toContain('href="/a/Family/2024/%C4%90%C3%A0%20L%E1%BA%A1t"');
+    expect(body).toContain('src="/thumb/Family/f.jpg"');
+    expect(body).not.toContain('/thumb/Family/2025/e.jpg');
+  });
+
+  it('a grant on a parent opens every sub-album route', async () => {
+    const app = nested(['Family']);
+    const deep = `/${enc('Family', '2024', 'Đà Lạt')}`;
+    for (const url of [`/a${deep}`, `/thumb${deep}/d.jpg`, `/cover${deep}`, `/download${deep}/d.jpg`]) {
+      expect((await app.request(url, alice)).status, url).not.toBe(404);
+    }
+  });
+
+  it('a grant on a sub-album never opens its parent or siblings', async () => {
+    const app = nested(['Family/2024']);
+    for (const url of ['/a/Family', '/thumb/Family/f.jpg', '/a/Family/2025', '/thumb/Family/2025/e.jpg']) {
+      expect((await app.request(url, alice)).status, url).toBe(404);
+    }
+    expect((await app.request(`/a/${enc('Family', '2024', 'Đà Lạt')}`, alice)).status).toBe(200);
+  });
+
+  it('accepts the album as one encoded segment too', async () => {
+    const res = await nested(['Family']).request(`/a/${encodeURIComponent('Family/2025')}`, alice);
+    expect(res.status).toBe(200);
+  });
+
+  it('breadcrumb links only the parents the viewer can see', async () => {
+    const body = await (await nested(['Family/2024']).request(`/a/${enc('Family', '2024', 'Đà Lạt')}`, alice)).text();
+    expect(body).toContain('href="/a/Family/2024"');
+    expect(body).not.toContain('href="/a/Family"');
+    expect(body).toContain('<span>Family</span>');
+    expect(body).toContain('<h1>Đà Lạt</h1>');
+  });
+
+  it('an album without own photos takes its cover from the first sub-album holding one', async () => {
+    const { deps, getOrCreate } = makeDeps({ images: NESTED, grants: ['Family'] });
+    const res = await createApp(deps).request('/cover/Family/2024', alice);
+    expect(res.status).toBe(200);
+    expect(getOrCreate).toHaveBeenCalledWith('Family/2024/Đà Lạt', 'd.jpg');
+  });
+
+  it('search covers sub-albums of a granted album', async () => {
+    const search = vi.fn(async (_q: string, candidates: ReadonlySet<string>) =>
+      [...candidates].map((k) => ({ album: k.slice(0, k.lastIndexOf('/')), file: k.slice(k.lastIndexOf('/') + 1), caption: '', score: 1 })),
+    );
+    const { deps } = makeDeps({ images: NESTED, grants: ['Family/2024'] });
+    const body = await (await createApp({ ...deps, search: { search } }).request('/search?q=x', alice)).text();
+    expect([...search.mock.calls[0]![1]]).toEqual(['Family/2024/Đà Lạt/d.jpg']);
+    expect(body).toContain(`src="/thumb/${enc('Family', '2024', 'Đà Lạt')}/d.jpg"`);
   });
 });

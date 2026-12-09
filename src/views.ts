@@ -8,6 +8,15 @@ type Html = HtmlEscapedString | Promise<HtmlEscapedString>;
 
 export const path = (...segs: string[]): string => '/' + segs.map(encodeURIComponent).join('/');
 
+/** URL of an album route with the album path's slashes kept literal: `/thumb/A/B/x.jpg`. */
+export const albumUrl = (route: string, album: string, file?: string): string =>
+  path(route, ...album.split('/'), ...(file === undefined ? [] : [file]));
+
+const lastSegment = (album: string): string => album.slice(album.lastIndexOf('/') + 1);
+
+/** "A › B" display form of an album path. */
+export const albumLabel = (album: string): string => album.split('/').join(' › ');
+
 export interface LayoutOpts {
   /** Show the "Manage" link in the header. */
   admin?: boolean;
@@ -50,21 +59,26 @@ function searchForm(query = ''): HtmlEscapedString {
 ` as HtmlEscapedString;
 }
 
+function albumCards(albums: string[], label: (album: string) => string): HtmlEscapedString {
+  return html`<div class="albums">
+${albums.map(
+  (a) => html`<a class="album" href="${albumUrl('a', a)}"><img loading="lazy" src="${albumUrl('cover', a)}" alt="" onerror="this.classList.add('broken')"><span class="name">${label(a)}</span></a>
+`,
+)}</div>` as HtmlEscapedString;
+}
+
+/** `albums`: the top-most albums the viewer can see; one shown without its parent carries its full path. */
 export function albumListPage(email: string, albums: string[], admin = false, searchEnabled = false): HtmlEscapedString {
   const list =
     albums.length === 0
       ? html`<p class="empty">No albums have been shared with you yet.</p>`
-      : html`<div class="albums">
-${albums.map(
-  (a) => html`<a class="album" href="${path('a', a)}"><img loading="lazy" src="${path('cover', a)}" alt="" onerror="this.classList.add('broken')"><span class="name">${a}</span></a>
-`,
-)}</div>`;
+      : albumCards(albums, albumLabel);
   const body = searchEnabled ? html`${searchForm()}${list}` : list;
   return layout('Album', email, body, { admin });
 }
 
 function personChip(album: string, p: Person): HtmlEscapedString {
-  return html`<span class="who"><a class="person" href="${path('a', album)}?person=${encodeURIComponent(p.personId)}"><img loading="lazy" src="${path('face', p.coverFaceId)}" alt=""><span class="name">${p.name ?? 'Unnamed'}</span> <span class="count">${p.photos}</span></a><button type="button" class="rename" data-person="${p.personId}" aria-label="Rename">✎</button></span>
+  return html`<span class="who"><a class="person" href="${albumUrl('a', album)}?person=${encodeURIComponent(p.personId)}"><img loading="lazy" src="${path('face', p.coverFaceId)}" alt=""><span class="name">${p.name ?? 'Unnamed'}</span> <span class="count">${p.photos}</span></a><button type="button" class="rename" data-person="${p.personId}" aria-label="Rename">✎</button></span>
 ` as HtmlEscapedString;
 }
 
@@ -80,6 +94,23 @@ ${rest.map((p) => personChip(album, p))}</details>
 ` as HtmlEscapedString;
 }
 
+export interface AlbumNav {
+  /** Parent albums, outermost first; only visible ones are linked. */
+  parents: { album: string; visible: boolean }[];
+  /** Direct sub-albums. */
+  children: string[];
+}
+
+function breadcrumb(parents: AlbumNav['parents']): HtmlEscapedString | string {
+  if (parents.length === 0) return '';
+  return html`<nav class="crumbs">${parents.map(({ album, visible }) =>
+    visible
+      ? html`<a href="${albumUrl('a', album)}">${lastSegment(album)}</a> › `
+      : html`<span>${lastSegment(album)}</span> › `,
+  )}</nav>
+` as HtmlEscapedString;
+}
+
 export function albumPage(
   email: string,
   album: string,
@@ -87,20 +118,24 @@ export function albumPage(
   admin = false,
   people: Person[] = [],
   filter?: { personId: string; label: string },
+  nav: AlbumNav = { parents: [], children: [] },
 ): HtmlEscapedString {
-  const body = html`<h1>${album}</h1>
-${people.length > 0 ? peopleSection(album, people) : ''}${filter
-  ? html`<p class="filter"><span>Photos with ${filter.label}</span> <a href="${path('a', album)}">Show all</a></p>
+  const subAlbums = nav.children.length > 0 && !filter ? albumCards(nav.children, lastSegment) : '';
+  const body = html`${breadcrumb(nav.parents)}<h1>${lastSegment(album)}</h1>
+${subAlbums}${people.length > 0 ? peopleSection(album, people) : ''}${filter
+  ? html`<p class="filter"><span>Photos with ${filter.label}</span> <a href="${albumUrl('a', album)}">Show all</a></p>
 `
   : ''}${files.length === 0
-  ? html`<p class="empty">${filter ? 'No photos here.' : 'This album has no photos yet.'}</p>`
+  ? nav.children.length > 0 && !filter
+    ? ''
+    : html`<p class="empty">${filter ? 'No photos here.' : 'This album has no photos yet.'}</p>`
   : html`<div class="grid">
 ${files.map((f) => {
-  const full = path('view', album, f);
-  return html`<a class="item" href="${full}" data-full="${full}" data-download="${path('download', album, f)}"><img loading="lazy" src="${path('thumb', album, f)}" alt="${f}"></a>
+  const full = albumUrl('view', album, f);
+  return html`<a class="item" href="${full}" data-full="${full}" data-download="${albumUrl('download', album, f)}"><img loading="lazy" src="${albumUrl('thumb', album, f)}" alt="${f}"></a>
 `;
 })}</div>`}`;
-  return layout(album, email, body, { admin, ...(people.length > 0 ? { script: '/static/people.js' } : {}) });
+  return layout(lastSegment(album), email, body, { admin, ...(people.length > 0 ? { script: '/static/people.js' } : {}) });
 }
 
 /** "Mon", "Mon and Na", "Mon, Na and Bé". */
@@ -127,8 +162,8 @@ export function searchPage(
       ? html`<p class="empty">No matching photos.</p>`
       : html`<div class="grid">
 ${hits.map(({ album, file, caption }) => {
-  const full = path('view', album, file);
-  return html`<a class="item" href="${full}" data-full="${full}" data-download="${path('download', album, file)}"><img loading="lazy" src="${path('thumb', album, file)}" alt="${caption || file}"${caption ? html` title="${caption}"` : ''}><span class="album-name">${album}</span></a>
+  const full = albumUrl('view', album, file);
+  return html`<a class="item" href="${full}" data-full="${full}" data-download="${albumUrl('download', album, file)}"><img loading="lazy" src="${albumUrl('thumb', album, file)}" alt="${caption || file}"${caption ? html` title="${caption}"` : ''}><span class="album-name">${albumLabel(album)}</span></a>
 `;
 })}</div>`;
   return layout('Search', email, html`${searchForm(query)}${heading}${results}`, { admin });

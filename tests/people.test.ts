@@ -21,6 +21,7 @@ const cfg: Config = {
 
 const images: Record<string, string[]> = {
   A: ['1.jpg', '2.jpg', '3.jpg', '4.jpg', '5.jpg'],
+  'A/Sub': ['s.jpg'],
   B: ['b.jpg'],
 };
 
@@ -172,6 +173,18 @@ describe('GET /face/:faceId', () => {
 });
 
 describe('POST /api/albums/:album/people/:personId/name', () => {
+  it('names a person in a sub-album the viewer sees through its parent', async () => {
+    const { deps, store, docs } = await makeDeps();
+    store.recordPhoto('A/Sub', 's.jpg', [face('fs', 'p9')]);
+    await store.flush();
+    const res = await createApp(deps).request(nameUrl('A/Sub', 'p9'), post('t-alice', { name: 'Bé' }));
+    expect(res.status).toBe(200);
+    expect(docs.json().names).toEqual({ 'A/Sub': { p9: 'Bé' } });
+    // ...also when a proxy has turned the encoded slash back into a literal one.
+    const literal = await createApp(deps).request('/api/albums/A/Sub/people/p9/name', post('t-alice', { name: 'Na' }));
+    expect(literal.status).toBe(200);
+  });
+
   it('lets a non-admin viewer of the album name a person, saved before responding', async () => {
     const { deps, store, docs } = await makeDeps();
     const res = await createApp(deps).request(nameUrl('A', 'p1'), post('t-alice', { name: '  Mon ' }));

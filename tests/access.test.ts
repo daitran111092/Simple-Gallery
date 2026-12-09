@@ -7,6 +7,12 @@ import {
   isAdmin,
   viewersOf,
   inheritedViewersOf,
+  canManage,
+  isManager,
+  ownerOf,
+  grantCreator,
+  revokeCreator,
+  setOwner,
   grantViewer,
   revokeViewer,
   removeAlbum,
@@ -241,5 +247,80 @@ users:
     ]);
     expect(inheritedViewersOf(p, 'Family')).toEqual([]);
     expect(inheritedViewersOf(null, 'Family/2024')).toEqual([]);
+  });
+});
+
+describe('creators and owned albums', () => {
+  const p = parsePolicy(`
+admins: [boss@x.com]
+creators: [Cara@x.com, dan@x.com]
+owners:
+  Cara Trip: CARA@x.com
+  Gone: old@x.com
+users:
+  vic@x.com: [Cara Trip/Day 1, Family]
+  boss@x.com: [Gone]
+`);
+  const all = ['Cara Trip', 'Cara Trip/Day 1', 'Family', 'Family/2024', 'Gone'];
+  it('parses creators and owners lower-cased', () => {
+    expect([...p.creators!]).toEqual(['cara@x.com', 'dan@x.com']);
+    expect(ownerOf(p, 'Cara Trip/Day 1')).toBe('cara@x.com');
+    expect(ownerOf(p, 'Family')).toBeUndefined();
+  });
+  it('admins see unowned albums and albums shared with them, never other owned ones', () => {
+    expect(allowedAlbums(p, 'boss@x.com', all, [])).toEqual(['Family', 'Family/2024', 'Gone']);
+    expect(canManage(p, 'boss@x.com', 'Family/2024', [])).toBe(true);
+    expect(canManage(p, 'boss@x.com', 'Gone', [])).toBe(false);
+    expect(canManage(p, 'boss@x.com', 'Cara Trip', [])).toBe(false);
+  });
+  it('a creator sees and manages only what they own, plus what is shared', () => {
+    expect(allowedAlbums(p, 'cara@x.com', all, [])).toEqual(['Cara Trip', 'Cara Trip/Day 1']);
+    expect(canManage(p, 'cara@x.com', 'Cara Trip/Day 1', [])).toBe(true);
+    expect(canManage(p, 'cara@x.com', 'Family', [])).toBe(false);
+    expect(allowedAlbums(p, 'dan@x.com', all, [])).toEqual([]);
+  });
+  it('an owner who is no longer a creator loses manage and view rights; viewers keep theirs', () => {
+    expect(canManage(p, 'old@x.com', 'Gone', [])).toBe(false);
+    expect(canView(p, 'old@x.com', 'Gone', [])).toBe(false);
+    expect(allowedAlbums(p, 'vic@x.com', all, [])).toEqual(['Cara Trip/Day 1', 'Family', 'Family/2024']);
+  });
+  it('isManager is admin or creator', () => {
+    expect(isManager(p, 'boss@x.com', [])).toBe(true);
+    expect(isManager(p, 'DAN@x.com', [])).toBe(true);
+    expect(isManager(p, 'vic@x.com', [])).toBe(false);
+    expect(isManager(null, 'fb@x.com', ['fb@x.com'])).toBe(true);
+  });
+  it('null policy: fallback admins see and manage every album', () => {
+    expect(allowedAlbums(null, 'fb@x.com', all, ['fb@x.com'])).toEqual(all);
+    expect(canManage(null, 'fb@x.com', 'Cara Trip', ['fb@x.com'])).toBe(true);
+  });
+  it('edits creators and owners without mutating; removeAlbum drops a top-level owner', () => {
+    const n = setOwner(grantCreator(p, 'Eve@x.com'), 'Eve Album', 'eve@x.com');
+    expect(n.creators!.has('eve@x.com')).toBe(true);
+    expect(ownerOf(n, 'Eve Album/x')).toBe('eve@x.com');
+    expect(p.creators!.has('eve@x.com')).toBe(false);
+    expect(revokeCreator(n, 'EVE@x.com').creators!.has('eve@x.com')).toBe(false);
+    expect(ownerOf(removeAlbum(p, 'Cara Trip'), 'Cara Trip')).toBeUndefined();
+    expect(ownerOf(removeAlbum(p, 'Cara Trip/Day 1'), 'Cara Trip')).toBe('cara@x.com');
+  });
+  it('serializes creators and owners, round-trips', () => {
+    const text = serializePolicy(p);
+    expect(text).toContain('creators:');
+    expect(text).toContain('owners:');
+    const back = parsePolicy(text);
+    expect([...back.creators!]).toEqual(['cara@x.com', 'dan@x.com']);
+    expect(ownerOf(back, 'Gone')).toBe('old@x.com');
+  });
+  it('omits empty creators/owners so existing files serialize unchanged', () => {
+    expect(serializePolicy(parsePolicy('admins: [a@x.com]\nusers:\n  b@x.com: [x]\n'))).not.toContain('creators');
+  });
+  it('readForWrite accepts creators and owners keys', async () => {
+    const s = new PolicyStore(async () => ({ text: 'creators: [a@x.com]\nowners:\n  T: a@x.com\n', etag: 'e' }), 'k');
+    expect((await s.readForWrite()).state).toBe('ok');
+  });
+  it('rejects malformed creators/owners', () => {
+    expect(() => parsePolicy('creators: x')).toThrow();
+    expect(() => parsePolicy('owners: [a]')).toThrow();
+    expect(() => parsePolicy('owners:\n  T: [a]')).toThrow();
   });
 });

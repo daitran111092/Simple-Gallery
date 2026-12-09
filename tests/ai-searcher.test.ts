@@ -32,6 +32,11 @@ describe('Searcher', () => {
     expect(embed).toHaveBeenCalledWith(['dogs'], 'query');
   });
 
+  it('splits sub-album keys at the last slash', async () => {
+    const { searcher } = make({ 'A/2024/x.jpg': entry([1, 0]) });
+    expect(await searcher.search('x', new Set(['A/2024/x.jpg']))).toMatchObject([{ album: 'A/2024', file: 'x.jpg' }]);
+  });
+
   it('never returns entries outside candidates, even when they score highest', async () => {
     const { searcher } = make({
       'a/best.jpg': entry([1, 0]),

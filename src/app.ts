@@ -6,7 +6,7 @@ import type { Processor } from './processor.js';
 import type { Policy } from './access.js';
 import { allowedAlbums, canView, isAdmin } from './access.js';
 import { authMiddleware, type VerifyFn } from './auth.js';
-import { isAlbumName, isSafeName, originalKey, viewKey } from './keys.js';
+import { isAlbumName, isSafeName, originalKey, splitKey, viewKey } from './keys.js';
 import { isJpeg } from './renditions.js';
 import { albumListPage, albumPage, notFoundPage, searchPage } from './views.js';
 import type { SearchHit, Searcher } from './ai/searcher.js';
@@ -147,8 +147,7 @@ export function createApp(deps: Deps): Hono<Env> {
         const hits: SearchHit[] = [...ranked];
         for (const key of keys) {
           if (seen.has(key)) continue;
-          const slash = key.indexOf('/');
-          hits.push({ album: key.slice(0, slash), file: key.slice(slash + 1), caption: '', score: 0 });
+          hits.push({ ...splitKey(key), caption: '', score: 0 });
         }
         return c.html(searchPage(email, query, hits, admin, undefined, names));
       }

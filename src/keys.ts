@@ -43,6 +43,17 @@ export function ancestorsOf(album: string): string[] {
 export const isWithin = (album: string, root: string): boolean =>
   album === root || album.startsWith(`${root}/`);
 
+/** Orders album paths segment by segment, so a parent comes right before its sub-albums. */
+export function compareAlbums(a: string, b: string): number {
+  const x = a.split('/');
+  const y = b.split('/');
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const c = x[i]!.localeCompare(y[i]!);
+    if (c !== 0) return c;
+  }
+  return x.length - y.length;
+}
+
 /** Splits an "album/file" key; files never hold '/', album paths may. */
 export function splitKey(key: string): { album: string; file: string } {
   const slash = key.lastIndexOf('/');

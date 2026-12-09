@@ -1,5 +1,5 @@
 import type { Config } from '../config.js';
-import { facesDocKey } from '../keys.js';
+import { facesDocKey, splitKey } from '../keys.js';
 import { ConditionalJsonDoc, type DocCodec, type DocStorage } from '../ai/json-doc.js';
 
 /** Face bounding box as fractions of the image width/height (Rekognition's BoundingBox). */
@@ -341,12 +341,11 @@ export class FaceStore {
     const allowed = new Set(albums);
     const out: { album: string; file: string; key: string }[] = [];
     for (const key of d.photos.keys()) {
-      const slash = key.indexOf('/'); // album names never contain '/'
-      const album = key.slice(0, slash);
+      const { album, file } = splitKey(key);
       if (!allowed.has(album)) continue;
       const persons = this.personsOf(d, key);
       if (personSets.every((set) => [...set].some((p) => persons.has(p)))) {
-        out.push({ album, file: key.slice(slash + 1), key });
+        out.push({ album, file, key });
       }
     }
     const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);

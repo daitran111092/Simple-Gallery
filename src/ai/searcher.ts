@@ -1,5 +1,6 @@
 import { cosine, type Embedder } from './embedder.js';
 import type { AiIndex } from './index-store.js';
+import { splitKey } from '../keys.js';
 
 export type SearchHit = { album: string; file: string; caption: string; score: number };
 
@@ -17,10 +18,8 @@ export class Searcher {
     for (const key of candidates) {
       const entry = entries.get(key);
       if (!entry) continue;
-      const slash = key.indexOf('/');
       hits.push({
-        album: key.slice(0, slash),
-        file: key.slice(slash + 1),
+        ...splitKey(key),
         caption: entry.caption,
         score: cosine(qvec, entry.embedding),
       });

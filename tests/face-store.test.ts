@@ -376,6 +376,14 @@ describe('FaceStore', () => {
     expect(await s.photosWithAll([], ['A'])).toEqual([]);
   });
 
+  it('photosWithAll matches photos of sub-albums by their full album path', async () => {
+    const s = new FaceStore(fakeDocStorage(KEY).storage, cfg);
+    s.recordPhoto('A/2024', '1.jpg', [face('f1', 'p1')]);
+    s.recordPhoto('A', '1.jpg', [face('f2', 'p1')]);
+    expect(await s.photosWithAll([new Set(['p1'])], ['A/2024'])).toEqual(['A/2024/1.jpg']);
+    expect(await s.photosWithAll([new Set(['p1'])], ['A', 'A/2024'])).toEqual(['A/1.jpg', 'A/2024/1.jpg']);
+  });
+
   it('sharePhoto is true only when both persons appear in one photo', async () => {
     const s = new FaceStore(fakeDocStorage(KEY).storage, cfg);
     s.recordPhoto('A', '1.jpg', [face('f1', 'p1'), face('f2', 'p2')]);

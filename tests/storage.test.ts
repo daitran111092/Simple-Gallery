@@ -39,8 +39,9 @@ const st = () => new Storage(s3, cfg);
 
 describe('Storage', () => {
   it('listAlbums paginates, filters and sorts', async () => {
+    mock.on(ListObjectsV2Command).resolves({});
     mock
-      .on(ListObjectsV2Command)
+      .on(ListObjectsV2Command, { Prefix: '' })
       .resolvesOnce({
         CommonPrefixes: [{ Prefix: 'wedding/' }, { Prefix: '_thumbs/' }, { Prefix: '_config/' }],
         IsTruncated: true,
@@ -55,6 +56,17 @@ describe('Storage', () => {
     const calls = mock.commandCalls(ListObjectsV2Command);
     expect(calls[0].args[0].input).toMatchObject({ Bucket: 'my-bucket', Prefix: '', Delimiter: '/' });
     expect(calls[1].args[0].input.ContinuationToken).toBe('t1');
+    // Each album is then listed for sub-albums; reserved folders are never walked.
+    expect(calls.map((c) => c.args[0].input.Prefix).slice(2).sort()).toEqual(['dalat/', 'wedding/']);
+  });
+
+  it('listAlbums walks sub-albums to any depth, parents before children', async () => {
+    mock.on(ListObjectsV2Command).resolves({});
+    mock.on(ListObjectsV2Command, { Prefix: 'p/' }).resolves({ CommonPrefixes: [{ Prefix: 'p/B/' }, { Prefix: 'p/A/' }, { Prefix: 'p/_thumbs/' }] });
+    mock.on(ListObjectsV2Command, { Prefix: 'p/A/' }).resolves({ CommonPrefixes: [{ Prefix: 'p/A/2024/' }, { Prefix: 'p/A/_x/' }, { Prefix: 'p/A/' }] });
+    mock.on(ListObjectsV2Command, { Prefix: 'p/A/2024/' }).resolves({ CommonPrefixes: [{ Prefix: 'p/A/2024/Đà Lạt/' }] });
+    const st = new Storage(s3, { ...cfg, rootPrefix: 'p/' });
+    expect(await st.listAlbums()).toEqual(['A', 'A/2024', 'A/2024/Đà Lạt', 'B']);
   });
 
   it('listImages paginates, keeps only images, natural sort', async () => {
@@ -161,12 +173,13 @@ describe('Storage admin methods', () => {
   });
 
   it('invalidateAlbums forces a re-list', async () => {
-    mock.on(ListObjectsV2Command).resolves({ CommonPrefixes: [{ Prefix: 'al/' }] });
+    mock.on(ListObjectsV2Command).resolves({});
+    mock.on(ListObjectsV2Command, { Prefix: '' }).resolves({ CommonPrefixes: [{ Prefix: 'al/' }] });
     const storage = st();
     await storage.listAlbums();
     storage.invalidateAlbums();
     await storage.listAlbums();
-    expect(mock.commandCalls(ListObjectsV2Command)).toHaveLength(2);
+    expect(mock.commandCalls(ListObjectsV2Command)).toHaveLength(4);
   });
 
   it('readTextWithEtag returns text and etag, null on NoSuchKey', async () => {

@@ -12,7 +12,7 @@ import { Upload } from '@aws-sdk/lib-storage';
 import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import type { Config } from './config.js';
-import { albumPrefix, isAlbumName, isImageFile, isSafeName } from './keys.js';
+import { albumPrefix, compareAlbums, isAlbumSegment, isImageFile, isSafeName } from './keys.js';
 import { memo, memoBy } from './cache.js';
 
 function isNotFound(err: unknown): boolean {
@@ -93,13 +93,27 @@ export class Storage {
     return { keys, prefixes };
   }
 
+  /** Every album at any depth: one delimited listing per folder, level by level; reserved folders are never walked. */
   private async fetchAlbums(): Promise<string[]> {
     const root = this.cfg.rootPrefix;
-    const { prefixes } = await this.listAll(root);
-    return prefixes
-      .map((p) => p.slice(root.length).replace(/\/$/, ''))
-      .filter(isAlbumName)
-      .sort((a, b) => a.localeCompare(b));
+    const albums: string[] = [];
+    let level = [''];
+    while (level.length > 0) {
+      const found = await Promise.all(
+        level.map(async (parent) => {
+          const prefix = parent ? `${root}${parent}/` : root;
+          const { prefixes } = await this.listAll(prefix);
+          return prefixes
+            .filter((p) => p.startsWith(prefix) && p.endsWith('/'))
+            .map((p) => p.slice(prefix.length, -1))
+            .filter(isAlbumSegment)
+            .map((name) => (parent ? `${parent}/${name}` : name));
+        }),
+      );
+      level = found.flat();
+      albums.push(...level);
+    }
+    return albums.sort(compareAlbums);
   }
 
   private async fetchImages(album: string): Promise<string[]> {

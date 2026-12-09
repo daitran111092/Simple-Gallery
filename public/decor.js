@@ -1,5 +1,7 @@
 // Astronaut skin starfield (ported from AgentFactory's skins/astro): twinkling stars on #sky and, now and then, a
-// shooting star. At most 30 frames a second; stops while the tab is hidden; does nothing under reduced motion.
+// shooting star. At most 15 frames a second; does nothing under reduced motion. It pauses (and so do the CSS loops,
+// via .decor-idle on <html>) while the tab is hidden, the window is not focused, or nobody has touched the page for
+// IDLE_MS: a full-window canvas plus the CSS loops kept the GPU busy even on a page nobody was looking at.
 (function () {
   'use strict';
 
@@ -9,8 +11,9 @@
   if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
   var TINTS = ['#ffffff', '#fff4c8', '#ffd9ec', '#d6e4ff'];
-  var FRAME_MS = 1000 / 30;
-  var W = 0, H = 0, raf = 0, meteor = null, next = 0, t = 0, last = -Infinity;
+  var FRAME_MS = 1000 / 15;
+  var IDLE_MS = 30000;
+  var W = 0, H = 0, raf = 0, meteor = null, next = 0, t = 0, last = -Infinity, running = false, idleTimer = 0;
   // A star's place is a fraction of the window, so a resize scales the sky instead of reshuffling it.
   var batches = TINTS.map(function () { return []; });
 
@@ -68,14 +71,33 @@
     draw();
   }
 
-  function onVisibility() {
+  function setRunning(on) {
+    if (on === running) return;
+    running = on;
+    document.documentElement.classList.toggle('decor-idle', !on);
     cancelAnimationFrame(raf);
-    if (!document.hidden) { last = -Infinity; raf = requestAnimationFrame(frame); }
+    if (on) { last = -Infinity; raf = requestAnimationFrame(frame); }
+  }
+
+  function active() { return !document.hidden && document.hasFocus(); }
+
+  // Any input wakes the sky and restarts the idle countdown.
+  function poke() {
+    clearTimeout(idleTimer);
+    if (!active()) { setRunning(false); return; }
+    setRunning(true);
+    idleTimer = setTimeout(function () { setRunning(false); }, IDLE_MS);
   }
 
   fit();
   next = 2 + Math.random() * 4;
   window.addEventListener('resize', fit);
-  document.addEventListener('visibilitychange', onVisibility);
-  if (!document.hidden) raf = requestAnimationFrame(frame);
+  document.addEventListener('visibilitychange', poke);
+  window.addEventListener('focus', poke);
+  window.addEventListener('blur', poke);
+  ['pointermove', 'pointerdown', 'keydown', 'wheel', 'scroll', 'touchstart'].forEach(function (e) {
+    window.addEventListener(e, poke, { passive: true, capture: true });
+  });
+  document.documentElement.classList.add('decor-idle');
+  poke();
 })();

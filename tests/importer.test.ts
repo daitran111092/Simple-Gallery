@@ -73,6 +73,24 @@ function run(st: ReturnType<typeof fakeStorage>, fs: ReturnType<typeof fakeFs>, 
 }
 
 describe('importFolder', () => {
+  it('imports into a nested album path, leaving the parent and its other photos alone', async () => {
+    const a = await jpeg();
+    const st = fakeStorage({ 'root/Trip/a.jpg': glacier(await jpeg(10, 10)) }, ['Trip']);
+    const summary = await run(st, fakeFs({ 'a.jpg': a }), 'Trip/Day 1');
+    expect(summary.uploaded).toBe(1);
+    expect(st.createAlbumMarker).toHaveBeenCalledWith('Trip/Day 1');
+    expect(st.m.get('root/Trip/Day 1/a.jpg')?.storageClass).toBe('GLACIER_IR');
+    expect(st.m.has('root/_views/Trip/Day 1/a.jpg')).toBe(true);
+    expect(st.m.has('root/_thumbs/Trip/Day 1/a.jpg.webp')).toBe(true);
+    expect(st.m.get('root/Trip/a.jpg')!.body.length).toBeLessThan(a.length);
+  });
+
+  it('rejects an album path with an empty or reserved segment', async () => {
+    for (const album of ['Trip//Day', 'Trip/_x', '/Trip']) {
+      await expect(run(fakeStorage(), fakeFs({}), album)).rejects.toThrow('Invalid album name');
+    }
+  });
+
   it('imports a fresh album: originals to GLACIER_IR, views and thumbs rendered locally', async () => {
     const a = await jpeg(3000, 2000);
     const b = await jpeg(800, 600);

@@ -3,7 +3,7 @@
 // With ANTHROPIC_API_KEY and VOYAGE_API_KEY set, each photo is also captioned + embedded for AI search
 // (from the local file), and with FACES_ENABLED=true its faces recognized (Rekognition);
 // analysis failures are listed but never fail the import.
-// Usage: node --env-file=.env --import tsx scripts/import.ts <dir> <album>
+// Usage: node --env-file=.env --import tsx scripts/import.ts <dir> <album>   (album may be a path: "Trip/Day 1")
 //   (or `npm run import -- <dir> <album>`; needs S3_BUCKET, optional S3_ROOT_PREFIX/AWS_REGION, plus AWS credentials)
 import { S3Client } from '@aws-sdk/client-s3';
 import { loadConfig } from '../src/config.js';

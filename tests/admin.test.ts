@@ -318,7 +318,7 @@ describe('POST /admin/api/albums', () => {
     expect(spies.invalidateAlbums).toHaveBeenCalledTimes(1);
   });
 
-  it.each([['_x'], ['a/b'], ['..'], ['x'.repeat(101)], [''], [' x'], ['x '], ['\tx']])('rejects %j → 400', async (name) => {
+  it.each([['_x'], ['a//b'], ['a/_x'], ['..'], ['x'.repeat(101)], [''], [' x'], ['x '], ['\tx']])('rejects %j → 400', async (name) => {
     const { deps, spies } = makeDeps();
     const app = createApp(deps);
     const res = await app.request('/admin/api/albums', post('t-admin', { name }));

@@ -6,6 +6,7 @@ import {
   PolicyStore,
   isAdmin,
   viewersOf,
+  inheritedViewersOf,
   grantViewer,
   revokeViewer,
   removeAlbum,
@@ -206,5 +207,39 @@ describe('serializePolicy', () => {
     const out = serializePolicy({ admins: new Set(), users: new Map() });
     expect(out).toContain('admins: []');
     expect(out).toContain('users: {}');
+  });
+});
+
+describe('nested albums', () => {
+  const p = parsePolicy(`
+users:
+  amy@x.com: [Family]
+  bob@x.com: [Family/2024]
+  cat@x.com: [Family/2024/Dalat, Work]
+`);
+  const albums = ['Family', 'Family/2024', 'Family/2024/Dalat', 'Family2', 'Work', 'Work/Q1'];
+  it('a grant covers the album and every descendant, not look-alike names', () => {
+    expect(allowedAlbums(p, 'amy@x.com', albums, [])).toEqual(['Family', 'Family/2024', 'Family/2024/Dalat']);
+    expect(allowedAlbums(p, 'bob@x.com', albums, [])).toEqual(['Family/2024', 'Family/2024/Dalat']);
+    expect(allowedAlbums(p, 'cat@x.com', albums, [])).toEqual(['Family/2024/Dalat', 'Work', 'Work/Q1']);
+  });
+  it('canView follows ancestors, never descendants', () => {
+    expect(canView(p, 'bob@x.com', 'Family/2024/Dalat', [])).toBe(true);
+    expect(canView(p, 'bob@x.com', 'Family', [])).toBe(false);
+    expect(canView(p, 'cat@x.com', 'Family/2024', [])).toBe(false);
+  });
+  it('removeAlbum also drops grants on descendants', () => {
+    const n = removeAlbum(p, 'Family/2024');
+    expect(n.users.has('bob@x.com')).toBe(false);
+    expect([...n.users.get('cat@x.com')!]).toEqual(['Work']);
+    expect([...n.users.get('amy@x.com')!]).toEqual(['Family']);
+  });
+  it('inheritedViewersOf lists viewers granted on an ancestor, with that ancestor', () => {
+    expect(inheritedViewersOf(p, 'Family/2024/Dalat')).toEqual([
+      { email: 'amy@x.com', from: 'Family' },
+      { email: 'bob@x.com', from: 'Family/2024' },
+    ]);
+    expect(inheritedViewersOf(p, 'Family')).toEqual([]);
+    expect(inheritedViewersOf(null, 'Family/2024')).toEqual([]);
   });
 });

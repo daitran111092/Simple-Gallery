@@ -7,15 +7,46 @@ export function isSafeName(s: string): boolean {
   return !/[\u0000-\u001f\u007f]/.test(s);
 }
 
-export function isAlbumName(s: string): boolean {
+/** One folder name of an album path. */
+export function isAlbumSegment(s: string): boolean {
   return isSafeName(s) && !s.startsWith('_') && !s.startsWith('.');
 }
 
-const MAX_ALBUM_NAME = 100;
+/** An album id is its folder path under the root (`Parent/Child`): every segment is an album segment. */
+export function isAlbumName(s: string): boolean {
+  return s.split('/').every(isAlbumSegment);
+}
 
-/** Rule for creating an album (admin UI and import CLI): album-safe, trimmed, at most 100 chars, no `${` (S3 presigned POST variable). */
+const MAX_ALBUM_NAME = 100;
+const MAX_ALBUM_PATH = 300;
+
+/**
+ * Rule for creating an album (admin UI and import CLI): album-safe path, each segment trimmed and at most
+ * 100 chars, at most 300 chars in all, no `${` (S3 presigned POST variable).
+ */
 export function isValidNewAlbumName(s: string): boolean {
-  return s.length <= MAX_ALBUM_NAME && !s.includes('${') && s === s.trim() && isAlbumName(s);
+  return (
+    s.length <= MAX_ALBUM_PATH &&
+    !s.includes('${') &&
+    isAlbumName(s) &&
+    s.split('/').every((seg) => seg.length <= MAX_ALBUM_NAME && seg === seg.trim())
+  );
+}
+
+/** Parent albums of `album`, outermost first: `A/B/C` → `['A', 'A/B']`. */
+export function ancestorsOf(album: string): string[] {
+  const segs = album.split('/');
+  return segs.slice(1).map((_, i) => segs.slice(0, i + 1).join('/'));
+}
+
+/** True when `album` is `root` itself or one of its sub-albums. */
+export const isWithin = (album: string, root: string): boolean =>
+  album === root || album.startsWith(`${root}/`);
+
+/** Splits an "album/file" key; files never hold '/', album paths may. */
+export function splitKey(key: string): { album: string; file: string } {
+  const slash = key.lastIndexOf('/');
+  return { album: key.slice(0, slash), file: key.slice(slash + 1) };
 }
 
 const IMAGE_EXT = /\.(jpe?g|png|webp|gif)$/i;

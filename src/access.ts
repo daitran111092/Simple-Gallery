@@ -1,5 +1,6 @@
 import { parse, stringify } from 'yaml';
 import { memo } from './cache.js';
+import { ancestorsOf, isWithin } from './keys.js';
 
 export interface Policy {
   admins: Set<string>;
@@ -62,7 +63,8 @@ export function allowedAlbums(
   }
   if (policy.admins.has(e)) return [...allAlbums];
   const granted = policy.users.get(e);
-  return granted ? allAlbums.filter((a) => granted.has(a)) : [];
+  // A grant covers the album and every sub-album under it.
+  return granted ? allAlbums.filter((a) => granted.has(a) || ancestorsOf(a).some((p) => granted.has(p))) : [];
 }
 
 export function canView(
@@ -90,9 +92,21 @@ export function isAdmin(policy: Policy | null, email: string, fallbackAdmins: st
   return policy.admins.has(e);
 }
 
+/** Viewers granted on `album` itself. */
 export function viewersOf(policy: Policy | null, album: string): string[] {
   if (policy === null) return [];
   return [...policy.users].filter(([, set]) => set.has(album)).map(([email]) => email).sort();
+}
+
+/** Viewers who see `album` through a grant on a parent album, each with the outermost such parent; sorted by email. */
+export function inheritedViewersOf(policy: Policy | null, album: string): { email: string; from: string }[] {
+  if (policy === null) return [];
+  const out: { email: string; from: string }[] = [];
+  for (const [email, set] of policy.users) {
+    const from = ancestorsOf(album).find((a) => set.has(a));
+    if (from !== undefined) out.push({ email, from });
+  }
+  return out.sort((a, b) => (a.email < b.email ? -1 : a.email > b.email ? 1 : 0));
 }
 
 const clonePolicy = (p: Policy): Policy => ({
@@ -120,10 +134,11 @@ export function revokeViewer(p: Policy, email: string, album: string): Policy {
   return n;
 }
 
+/** Drops grants on `album` and on every sub-album under it. */
 export function removeAlbum(p: Policy, album: string): Policy {
   const n = clonePolicy(p);
   for (const [email, set] of n.users) {
-    set.delete(album);
+    for (const a of [...set]) if (isWithin(a, album)) set.delete(a);
     if (set.size === 0) n.users.delete(email);
   }
   return n;

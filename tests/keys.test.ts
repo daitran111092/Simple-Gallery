@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isSafeName, isAlbumName, isValidNewAlbumName, isImageFile, albumPrefix, originalKey, thumbKey, accessKey, viewKey, viewsPrefix, thumbsPrefix, aiIndexKey, facesDocKey, faceCropKey } from '../src/keys.js';
+import { isSafeName, isAlbumName, isAlbumSegment, isValidNewAlbumName, ancestorsOf, isWithin, splitKey, isImageFile, albumPrefix, originalKey, thumbKey, accessKey, viewKey, viewsPrefix, thumbsPrefix, aiIndexKey, facesDocKey, faceCropKey } from '../src/keys.js';
 import type { Config } from '../src/config.js';
 
 const cfg = (rootPrefix: string): Config => ({
@@ -21,8 +21,36 @@ describe('isAlbumName', () => {
   it('rejects reserved prefixes', () => {
     expect(isAlbumName('_thumbs')).toBe(false);
     expect(isAlbumName('.git')).toBe(false);
-    expect(isAlbumName('a/b')).toBe(false);
     expect(isAlbumName('Trip')).toBe(true);
+  });
+  it('accepts nested paths whose every segment is an album name', () => {
+    expect(isAlbumName('Gia đình/2024/Đà Lạt')).toBe(true);
+    for (const s of ['a//b', '/a', 'a/', 'a/_thumbs', 'a/.x', 'a/..', 'a\\b']) expect(isAlbumName(s)).toBe(false);
+  });
+});
+
+describe('isAlbumSegment', () => {
+  it('is one album name without slashes', () => {
+    expect(isAlbumSegment('Trip')).toBe(true);
+    expect(isAlbumSegment('a/b')).toBe(false);
+    expect(isAlbumSegment('_thumbs')).toBe(false);
+  });
+});
+
+describe('album path helpers', () => {
+  it('ancestorsOf lists parents, nearest last', () => {
+    expect(ancestorsOf('A')).toEqual([]);
+    expect(ancestorsOf('A/B/C')).toEqual(['A', 'A/B']);
+  });
+  it('isWithin matches the album itself and descendants only', () => {
+    expect(isWithin('A', 'A')).toBe(true);
+    expect(isWithin('A/B', 'A')).toBe(true);
+    expect(isWithin('AB', 'A')).toBe(false);
+    expect(isWithin('A', 'A/B')).toBe(false);
+  });
+  it('splitKey splits album/file at the last slash', () => {
+    expect(splitKey('A/B/x.jpg')).toEqual({ album: 'A/B', file: 'x.jpg' });
+    expect(splitKey('A/x.jpg')).toEqual({ album: 'A', file: 'x.jpg' });
   });
 });
 
@@ -32,7 +60,14 @@ describe('isValidNewAlbumName', () => {
     expect(isValidNewAlbumName('x'.repeat(100))).toBe(true);
   });
   it('rejects reserved, untrimmed, too long and ${ names', () => {
-    for (const s of ['', '_thumbs', '.git', 'a/b', ' Trip', 'Trip ', 'x'.repeat(101), 'a${b}']) {
+    for (const s of ['', '_thumbs', '.git', ' Trip', 'Trip ', 'x'.repeat(101), 'a${b}']) {
+      expect(isValidNewAlbumName(s)).toBe(false);
+    }
+  });
+  it('accepts nested paths: segments trimmed and up to 100 chars, whole path up to 300', () => {
+    expect(isValidNewAlbumName('Gia đình/2024')).toBe(true);
+    expect(isValidNewAlbumName(['x'.repeat(100), 'y'.repeat(100), 'z'.repeat(98)].join('/'))).toBe(true);
+    for (const s of ['a/ b', 'a /b', 'a//b', 'a/', '/a', 'a/_x', `a/${'x'.repeat(101)}`, ['x'.repeat(100), 'y'.repeat(100), 'z'.repeat(99)].join('/')]) {
       expect(isValidNewAlbumName(s)).toBe(false);
     }
   });
@@ -52,6 +87,8 @@ describe('key builders', () => {
     expect(originalKey(c, 'al', 'x.jpg')).toBe('p/al/x.jpg');
     expect(thumbKey(c, 'al', 'x.jpg')).toBe('p/_thumbs/al/x.jpg.webp');
     expect(accessKey(c)).toBe('p/_config/access.yaml');
+    expect(originalKey(c, 'A/B', 'x.jpg')).toBe('p/A/B/x.jpg');
+    expect(thumbKey(c, 'A/B', 'x.jpg')).toBe('p/_thumbs/A/B/x.jpg.webp');
   });
   it('builds view and prefix keys', () => {
     const c = cfg('p/');

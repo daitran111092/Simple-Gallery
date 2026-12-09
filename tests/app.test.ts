@@ -841,3 +841,38 @@ describe('nested albums', () => {
     expect(body).toContain(`src="/thumb/${enc('Family', '2024', 'Đà Lạt')}/d.jpg"`);
   });
 });
+
+describe('creators (viewer side)', () => {
+  const ALBUMS: Record<string, string[]> = { Mine: ['m.jpg'], Theirs: ['t.jpg'] };
+  function deps(email: string) {
+    const { deps } = makeDeps({ images: ALBUMS, grants: [] });
+    deps.policies = {
+      get: async () => ({
+        admins: new Set(['alice@x.com']),
+        users: new Map(),
+        creators: new Set(['cara@x.com']),
+        owners: new Map([['Theirs', 'cara@x.com']]),
+      }),
+    };
+    deps.verify = async () => email;
+    return deps;
+  }
+
+  it('an admin sees neither the home card, the page nor the photos of a creator-owned album', async () => {
+    const app = createApp(deps('alice@x.com'));
+    const body = await (await app.request('/', alice)).text();
+    expect(body).toContain('href="/a/Mine"');
+    expect(body).not.toContain('Theirs');
+    for (const url of ['/a/Theirs', '/thumb/Theirs/t.jpg', '/download/Theirs/t.jpg', '/cover/Theirs']) {
+      expect((await app.request(url, alice)).status, url).toBe(404);
+    }
+  });
+
+  it('a creator sees their album and the Manage link', async () => {
+    const app = createApp(deps('cara@x.com'));
+    const body = await (await app.request('/', alice)).text();
+    expect(body).toContain('href="/a/Theirs"');
+    expect(body).not.toContain('href="/a/Mine"');
+    expect(body).toContain('href="/admin"');
+  });
+});

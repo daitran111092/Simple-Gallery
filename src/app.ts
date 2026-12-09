@@ -4,7 +4,7 @@ import type { Config } from './config.js';
 import type { Storage } from './storage.js';
 import type { Processor } from './processor.js';
 import type { Policy } from './access.js';
-import { allowedAlbums, canView, isAdmin } from './access.js';
+import { allowedAlbums, canView, isManager } from './access.js';
 import { authMiddleware, type VerifyFn } from './auth.js';
 import { ancestorsOf, isAlbumName, isSafeName, isWithin, originalKey, splitKey, viewKey } from './keys.js';
 import { isJpeg } from './renditions.js';
@@ -94,7 +94,7 @@ export function createApp(deps: Deps): Hono<Env> {
     const seen = new Set(visible);
     // Sub-albums are reached from their parent's page; only albums with no visible parent are listed here.
     const albums = visible.filter((a) => !ancestorsOf(a).some((p) => seen.has(p)));
-    return c.html(albumListPage(email, albums, isAdmin(policy, email, cfg.adminEmails), deps.search !== undefined));
+    return c.html(albumListPage(email, albums, isManager(policy, email, cfg.adminEmails), deps.search !== undefined));
   });
 
   /**
@@ -132,7 +132,7 @@ export function createApp(deps: Deps): Hono<Env> {
     let admin = false;
     try {
       const policy = await policies.get();
-      admin = isAdmin(policy, email, cfg.adminEmails);
+      admin = isManager(policy, email, cfg.adminEmails);
       const albums = allowedAlbums(policy, email, await storage.listAlbums(), cfg.adminEmails);
       const candidates = new Set<string>();
       for (const album of albums) {
@@ -173,7 +173,7 @@ export function createApp(deps: Deps): Hono<Env> {
     const files = await guard(c.var.email, album);
     if (!files) return notFound(c);
     const policy = await policies.get();
-    const admin = isAdmin(policy, c.var.email, cfg.adminEmails);
+    const admin = isManager(policy, c.var.email, cfg.adminEmails);
     const depth = album.split('/').length;
     const nav = {
       parents: ancestorsOf(album).map((a) => ({ album: a, visible: canView(policy, c.var.email, a, cfg.adminEmails) })),

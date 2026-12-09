@@ -72,6 +72,27 @@
     });
   });
 
+  // ---- Creators (admins, list page) ----
+  var creatorsSection = document.getElementById('creators');
+  if (creatorsSection) {
+    var addCreator = document.getElementById('add-creator');
+    if (addCreator) {
+      addCreator.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var email = addCreator.elements.email.value.trim();
+        if (!email) return;
+        api('POST', '/admin/api/creators', { email: email }).then(function () { location.reload(); }).catch(swallow);
+      });
+    }
+    creatorsSection.addEventListener('click', function (ev) {
+      var b = ev.target.closest && ev.target.closest('.remove-creator');
+      if (!b) return;
+      var email = b.closest('li').getAttribute('data-email');
+      if (!confirm('Remove ' + email + ' as a creator? Their albums stay, and people they shared with keep access, but they can no longer manage them.')) return;
+      api('DELETE', '/admin/api/creators/' + encodeURIComponent(email)).then(function () { location.reload(); }).catch(swallow);
+    });
+  }
+
   // ---- Viewers ----
   var viewersSection = document.getElementById('viewers');
   if (viewersSection) {

@@ -1,0 +1,461 @@
+# Gallery — intent (from specs only; no code read while writing this file)
+system:
+  id: gallery
+  name: Gallery
+  version: "2026-12-07"
+  source: spec
+  refs:
+    - "docs/superpowers/specs/2026-12-06-s3-gallery-design.md (base v1)"
+    - "docs/superpowers/specs/2026-12-06-admin-albums-design.md (overrides s3-gallery: web upload/delete, admin UI, PutObject/DeleteObject on ROOT*)"
+    - "docs/superpowers/specs/2026-12-06-preview-archive-design.md (overrides s3-gallery: /photo -> /view, originals in Glacier IR; overrides admin-albums: processing after upload)"
+    - "docs/superpowers/specs/2026-12-06-ai-search-design.md (adds process-queue AI step, /search, _ai/index.json)"
+    - "docs/superpowers/specs/2026-12-06-astronaut-ui-design.md (styling only, no behaviour change)"
+    - "Analyze now: ai-search §Khi nào phân tích (same queue), preview-archive §Upload qua web (process endpoint+queue = only shared hook), face-people §Bật/tắt + §Nhận diện"
+    - "docs/superpowers/specs/2026-12-07-face-people-design.md (overrides ai-search phase 2: any album viewer names people, not admin only; UI in English)"
+layers:
+  - { id: clients, name: Clients }
+  - { id: edge, name: Edge }
+  - { id: services, name: Services }
+  - { id: data, name: Data · S3 }
+  - { id: external, name: External }
+crosscutting:
+  - { id: auth, name: "Auth · CF Access JWT + access.yaml" }
+  - { id: csrf, name: "CSRF · JSON + Origin = PUBLIC_ORIGIN" }
+  - { id: condwrite, name: "S3 conditional writes (If-Match)" }
+components:
+  # clients
+  - { id: browser, name: Browser, tech: "SSR HTML + gallery.js/admin.js", layer: clients, notes: "Vanilla JS lightbox and admin; Astronaut skin + decor.js" }
+  - { id: import-cli, name: Import CLI, tech: "npm run import", layer: clients, group: laptop, notes: "Runs on laptop; thumb+view+AI+faces from local files; originals straight to Glacier IR" }
+  - { id: ai-index-cli, name: AI backfill CLI, tech: "npm run ai-index", layer: clients, group: laptop, notes: "Backfill captions/embeddings/faces from _views; --force, --retry-failed" }
+  - { id: thumbs-cli, name: Thumbs backfill CLI, tech: "npm run thumbs", layer: clients, group: laptop }
+  # edge
+  - { id: cf-access, name: CF Access, tech: "Zero Trust, Google IdP", layer: edge, external: true, crosscutting: [auth], notes: "Adds Cf-Access-Jwt-Assertion; JWKS at /cdn-cgi/access/certs" }
+  # services
+  - { id: auth, name: Auth, tech: Hono middleware, layer: services, group: http, crosscutting: [auth], notes: "Verify JWT (aud, iss, JWKS cached); DEV_USER_EMAIL bypass refused in production" }
+  - { id: policy, name: PolicyStore, layer: services, group: core, crosscutting: [auth], notes: "access.yaml cached 60s; fallback ADMIN_EMAILS when missing/invalid; tri-state raw read for writers" }
+  - { id: viewer, name: Viewer, tech: Hono, layer: services, group: http, crosscutting: [auth], notes: "/, /a/:album, /cover, /thumb, /view, /download, /photo (= /view), /face/:faceId, /healthz" }
+  - { id: admin-api, name: Admin API, tech: Hono, layer: services, group: http, crosscutting: [auth, csrf, condwrite], notes: "Admin-only else 404; albums, uploads presign, viewers, delete, refresh, process" }
+  - { id: people, name: People API, tech: Hono, layer: services, group: http, crosscutting: [auth, csrf], notes: "POST /api/albums/:album/people/:personId/name; canEditPeople = canView" }
+  - { id: search, name: Search route, tech: "GET /search", layer: services, group: http, crosscutting: [auth], notes: "404 when AI keys missing; filter candidates then rank" }
+  - { id: processor, name: Processor, layer: services, group: core, notes: "In-process queue, max 2 concurrent; thumb + view + Glacier copy, then AI + faces; lost on restart" }
+  - { id: analyzer, name: AI analyzer, layer: services, group: ai, notes: "1024px JPEG -> Claude caption/tags -> Voyage embedding; owns in-memory index" }
+  - { id: faces, name: Face service, layer: services, group: ai, notes: "FACES_ENABLED and AI on; Rekognition sequential with adaptive retry; name normalisation" }
+  # data
+  - { id: originals, name: Originals, tech: "S3 <album>/<file>, JPG in Glacier IR", layer: data, notes: "PNG/WebP/GIF stay Standard; album marker <album>/" }
+  - { id: derived, name: Derived, tech: "S3 _thumbs/ _views/ _faces/", layer: data, notes: "480px WebP, 2560px JPG (no metadata), 160px face crops" }
+  - { id: config, name: access.yaml, tech: "S3 _config/access.yaml", layer: data, crosscutting: [condwrite] }
+  - { id: ai-data, name: AI data, tech: "S3 _ai/index.json, _ai/faces.json", layer: data, crosscutting: [condwrite], notes: "Conditional write + merge + tombstones" }
+  # external
+  - { id: claude, name: Claude, tech: "Messages API, claude-haiku-5-5", layer: external, external: true }
+  - { id: voyage, name: Voyage AI, tech: "/v1/embeddings voyage-4", layer: external, external: true }
+  - { id: rekognition, name: Rekognition, tech: "collection gallery-faces", layer: external, external: true }
+
+flows:
+  - id: browse
+    name: Xem album (grid + thumbnail)
+    participants: [browser, cf-access, auth, viewer, policy, originals, derived]
+    steps:
+      - { id: b-req, from: browser, to: cf-access, label: "GET /a/:album" }
+      - { id: b-fwd, from: cf-access, to: auth, label: "Forward + JWT" }
+      - { id: b-verify, from: auth, to: auth, label: "Verify JWT", kind: self }
+      - opt:
+          when: "JWT missing or invalid"
+          steps:
+            - { id: b-403, from: auth, to: browser, label: "403 Forbidden", kind: return }
+      - { id: b-perm, from: viewer, to: policy, label: "canView?" }
+      - { id: b-list, from: viewer, to: originals, label: "List album" }
+      - { id: b-page, from: viewer, to: browser, label: "Grid HTML", kind: return }
+      - phase:
+          name: Thumbnail
+          steps:
+            - { id: b-thumb, from: browser, to: viewer, label: "GET /thumb/…" }
+            - { id: b-thumb-get, from: viewer, to: derived, label: "Read thumb" }
+            - opt:
+                when: "Thumbnail missing"
+                steps:
+                  - { id: b-thumb-gen, from: viewer, to: originals, label: "Read original" }
+                  - { id: b-thumb-put, from: viewer, to: derived, label: "Save 480px WebP" }
+            - { id: b-thumb-ret, from: viewer, to: browser, label: "WebP, cache 7d", kind: return }
+
+  - id: view
+    name: Lightbox xem + tải ảnh gốc
+    participants: [browser, viewer, policy, derived, originals]
+    steps:
+      - { id: v-req, from: browser, to: viewer, label: "GET /view/…" }
+      - { id: v-perm, from: viewer, to: policy, label: "canView check" }
+      - { id: v-head, from: viewer, to: derived, label: "Check _views JPG exists" }
+      - opt:
+          when: "View missing (fallback)"
+          steps:
+            - { id: v-gen, from: viewer, to: originals, label: "Read original once" }
+            - { id: v-save, from: viewer, to: derived, label: "Save 2560px view" }
+      - { id: v-redirect, from: viewer, to: browser, label: "302 presigned view URL", kind: return }
+      - { id: v-get, from: browser, to: derived, label: "GET view JPG from S3" }
+      - opt:
+          when: "Click Download original"
+          steps:
+            - { id: v-dl, from: browser, to: viewer, label: "GET /download/…" }
+            - { id: v-dl-redirect, from: viewer, to: browser, label: "302 presigned, attachment", kind: return }
+            - { id: v-dl-get, from: browser, to: originals, label: "GET original (Glacier IR)" }
+
+  - id: upload
+    name: Upload ảnh qua web
+    participants: [browser, admin-api, originals, processor, derived, analyzer]
+    steps:
+      - phase:
+          name: Presign
+          steps:
+            - { id: u-presign, from: browser, to: admin-api, label: "POST …/uploads" }
+            - { id: u-check, from: admin-api, to: admin-api, label: "Validate (≤30MB)", kind: self }
+            - { id: u-dup, from: admin-api, to: originals, label: "No duplicates (fresh)" }
+            - { id: u-presign-ret, from: admin-api, to: browser, label: "Presigned POSTs", kind: return }
+      - phase:
+          name: Upload
+          steps:
+            - loop:
+                label: "3 files at a time"
+                steps:
+                  - { id: u-put, from: browser, to: originals, label: "POST to S3" }
+            - { id: u-refresh, from: browser, to: admin-api, label: "POST …/refresh" }
+            - { id: u-process, from: browser, to: admin-api, label: "POST …/process" }
+      - phase:
+          name: Process (queue, 2 at a time)
+          steps:
+            - { id: u-enqueue, from: admin-api, to: processor, label: "Enqueue files", kind: async }
+            - loop:
+                label: "each photo"
+                steps:
+                  - { id: u-read, from: processor, to: originals, label: "Read original" }
+                  - { id: u-derive, from: processor, to: derived, label: "Save thumb + view" }
+                  - { id: u-glacier, from: processor, to: originals, label: "Copy to Glacier IR" }
+                  - { id: u-analyze, from: processor, to: analyzer, label: "AI + faces", kind: async }
+
+  - id: analyze
+    name: Phân tích AI một ảnh
+    participants: [processor, analyzer, derived, claude, voyage, ai-data]
+    steps:
+      - { id: a-start, from: processor, to: analyzer, label: "Analyze photo" }
+      - { id: a-skip, from: analyzer, to: analyzer, label: "Skip done", kind: self }
+      - { id: a-ensure, from: analyzer, to: processor, label: "ensureView" }
+      - { id: a-read, from: analyzer, to: derived, label: "Read _views JPG" }
+      - { id: a-caption, from: analyzer, to: claude, label: "1024px + album hint" }
+      - { id: a-caption-ret, from: claude, to: analyzer, label: "{caption, tags}", kind: return }
+      - alt:
+          - when: "Refusal or unparseable"
+            steps:
+              - { id: a-fail, from: analyzer, to: ai-data, label: "Record failure for photo" }
+          - when: "Caption ok"
+            steps:
+              - { id: a-embed, from: analyzer, to: voyage, label: "Embed caption" }
+              - { id: a-embed-ret, from: voyage, to: analyzer, label: "1024-d vector", kind: return }
+              - { id: a-write, from: analyzer, to: ai-data, label: "Write index.json (If-Match)" }
+              - opt:
+                  when: "ETag conflict"
+                  steps:
+                    - { id: a-merge, from: analyzer, to: ai-data, label: "Merge + retry" }
+
+  - id: analyze-now
+    name: Nút "Analyze now" (bù chỗ sót)
+    participants: [browser, admin-api, analyzer, processor]
+    steps:
+      - { id: n-req, from: browser, to: admin-api, label: "POST …/process", assumption: true }
+      - { id: n-missing, from: admin-api, to: analyzer, label: "Unanalyzed photos" }
+      - { id: n-enqueue, from: admin-api, to: processor, label: "Enqueue on shared queue", kind: async }
+      - { id: n-ret, from: admin-api, to: browser, label: "Queued", kind: return }
+
+  - id: faces
+    name: Nhận diện khuôn mặt một ảnh
+    participants: [processor, faces, derived, rekognition, ai-data]
+    steps:
+      - { id: f-start, from: processor, to: faces, label: "Detect faces (serial)" }
+      - { id: f-read, from: faces, to: derived, label: "Read view, resize 1920px" }
+      - { id: f-index, from: faces, to: rekognition, label: "IndexFaces" }
+      - { id: f-index-ret, from: rekognition, to: faces, label: "New faceIds + boxes", kind: return }
+      - loop:
+          label: "each new face"
+          steps:
+            - { id: f-search, from: faces, to: rekognition, label: "SearchFaces ≥90%" }
+            - { id: f-search-ret, from: rekognition, to: faces, label: "Matching faces", kind: return }
+            - { id: f-assign, from: faces, to: faces, label: "Match or new person", kind: self }
+            - { id: f-crop, from: faces, to: derived, label: "Save 160px crop _faces/", assumption: true }
+      - { id: f-write, from: faces, to: ai-data, label: "Write faces.json" }
+
+  - id: search
+    name: Tìm ảnh bằng câu mô tả
+    participants: [browser, search, policy, originals, analyzer, faces, voyage]
+    steps:
+      - { id: s-req, from: browser, to: search, label: "GET /search?q=…" }
+      - opt:
+          when: "AI keys missing"
+          steps:
+            - { id: s-404, from: search, to: browser, label: "404", kind: return }
+      - { id: s-allowed, from: search, to: policy, label: "Allowed albums" }
+      - { id: s-list, from: search, to: originals, label: "List album images" }
+      - { id: s-load, from: search, to: analyzer, label: "Index (ETag reload)" }
+      - { id: s-names, from: search, to: faces, label: "Names in query" }
+      - alt:
+          - when: "Name found"
+            steps:
+              - { id: s-filter, from: search, to: faces, label: "Photos with all persons" }
+              - { id: s-embed-rest, from: search, to: voyage, label: "Embed rest of query" }
+              - { id: s-rank-rest, from: search, to: search, label: "Rank, no 60 cap", kind: self }
+          - when: "No name"
+            steps:
+              - { id: s-embed, from: search, to: voyage, label: "Embed query" }
+              - { id: s-rank, from: search, to: search, label: "Cosine, top 60", kind: self }
+      - { id: s-page, from: search, to: browser, label: "Result grid", kind: return }
+
+  - id: grant
+    name: Cấp / gỡ quyền xem album
+    participants: [browser, admin-api, policy, config]
+    steps:
+      - { id: g-add, from: browser, to: admin-api, label: "POST …/viewers" }
+      - { id: g-check, from: admin-api, to: admin-api, label: "Admin, CSRF, email", kind: self }
+      - { id: g-read, from: admin-api, to: policy, label: "Raw read (tri-state)" }
+      - { id: g-read-s3, from: policy, to: config, label: "GET + ETag" }
+      - alt:
+          - when: "File invalid"
+            steps:
+              - { id: g-invalid, from: admin-api, to: browser, label: "409, never overwrite", kind: return }
+          - when: "File missing"
+            steps:
+              - { id: g-create, from: admin-api, to: config, label: "Create, If-None-Match *" }
+          - when: "File ok"
+            steps:
+              - { id: g-write, from: admin-api, to: config, label: "PutObject If-Match ETag" }
+      - alt:
+          - when: "S3 412/409"
+            steps:
+              - { id: g-conflict, from: admin-api, to: browser, label: "409 reload page", kind: return }
+          - when: "Written"
+            steps:
+              - { id: g-invalidate, from: admin-api, to: policy, label: "Invalidate policy cache" }
+              - { id: g-ok, from: admin-api, to: browser, label: "Updated viewer list", kind: return }
+
+  - id: delete-album
+    name: Xoá album
+    participants: [browser, admin-api, config, originals, derived, ai-data, rekognition]
+    steps:
+      - { id: d-req, from: browser, to: admin-api, label: "DELETE album" }
+      - { id: d-check, from: admin-api, to: admin-api, label: "Admin, CSRF, confirm", kind: self }
+      - { id: d-grants, from: admin-api, to: config, label: "Remove grants first" }
+      - { id: d-orig, from: admin-api, to: originals, label: "Delete <album>/ objects" }
+      - { id: d-derived, from: admin-api, to: derived, label: "Delete renditions" }
+      - { id: d-index, from: admin-api, to: ai-data, label: "Drop index entries", assumption: true }
+      - { id: d-faces, from: admin-api, to: rekognition, label: "DeleteFaces", assumption: true }
+      - { id: d-names, from: admin-api, to: ai-data, label: "Drop faces + names", assumption: true }
+      - { id: d-cache, from: admin-api, to: admin-api, label: "Invalidate caches", kind: self }
+      - { id: d-ret, from: admin-api, to: browser, label: "Album deleted", kind: return }
+
+  - id: import
+    name: Import hàng loạt từ laptop
+    participants: [import-cli, originals, derived, claude, voyage, rekognition, ai-data]
+    steps:
+      - { id: i-scan, from: import-cli, to: import-cli, label: "List + validate .jpg", kind: self }
+      - { id: i-album, from: import-cli, to: originals, label: "Create album if missing" }
+      - loop:
+          label: "each photo, bounded parallel"
+          steps:
+            - { id: i-head, from: import-cli, to: originals, label: "Check original exists, size" }
+            - alt:
+                - when: "Missing"
+                  steps:
+                    - { id: i-put, from: import-cli, to: originals, label: "Multipart upload, GLACIER_IR" }
+                - when: "Same size, Standard"
+                  steps:
+                    - { id: i-copy, from: import-cli, to: originals, label: "Copy to Glacier IR" }
+                - when: "Different size"
+                  steps:
+                    - { id: i-conflict, from: import-cli, to: import-cli, label: "Conflict: skip", kind: self }
+            - { id: i-derived, from: import-cli, to: derived, label: "Upload thumb + view" }
+            - { id: i-caption, from: import-cli, to: claude, label: "Caption from local 1024px" }
+            - { id: i-embed, from: import-cli, to: voyage, label: "Embed caption" }
+            - { id: i-faces, from: import-cli, to: rekognition, label: "Index + search faces" }
+      - { id: i-index, from: import-cli, to: ai-data, label: "Write index.json + faces.json" }
+      - { id: i-summary, from: import-cli, to: import-cli, label: "Summary, exit code", kind: self }
+
+  - id: people-naming
+    name: Đặt tên người trong album
+    participants: [browser, people, policy, faces, ai-data]
+    steps:
+      - { id: p-name, from: browser, to: people, label: "POST …/name" }
+      - { id: p-csrf, from: people, to: people, label: "CSRF: same-origin + JSON", kind: self }
+      # spec §API lists the name rules but not their order vs the access checks -> assumption
+      - { id: p-valid, from: people, to: people, label: "Validate name 1–50", kind: self, assumption: true }
+      - { id: p-perm, from: people, to: policy, label: "canEditPeople = canView" }
+      - { id: p-person, from: people, to: faces, label: "Person has faces in album" }
+      - alt:
+          - when: "Same name, together in a photo"
+            steps:
+              - { id: p-dup, from: people, to: faces, label: "Same name, no merge" }
+          - when: "Same name, merge not decided"
+            steps:
+              - { id: p-confirm, from: people, to: browser, label: "Ask: merge or keep?", kind: return }
+          - when: "merge: true"
+            steps:
+              - { id: p-merge, from: people, to: faces, label: "Merge persons" }
+          - when: "No clash or merge: false"
+            steps:
+              - { id: p-set, from: people, to: faces, label: "Set name in album" }
+          - when: "Empty name"
+            steps:
+              - { id: p-clear, from: people, to: faces, label: "Clear name in this album" }
+      - { id: p-write, from: faces, to: ai-data, label: "Write faces.json" }
+      - { id: p-ret, from: people, to: browser, label: "Updated People row", kind: return }
+
+# ---------------------------------------------------------------- data view (from the 6 specs only)
+# nullable: false only for fields in explicit spec shape notation (S3 key layouts, `{ caption, tags[], ... }`, the index.json 'Nội dung:' list, the faces.json key list);
+# fields known from prose or an illustrative example leave nullable unset. Types are the spec's words; `?` = shape not given. PII: emails, person names, face images/vectors, EXIF/GPS.
+entities:
+  # S3 prefixes (s3-gallery §S3 layout, admin-albums §Create album, preview-archive §Cấu trúc trên S3, face-people §Nhận diện)
+  - id: album
+    name: Album
+    store: originals
+    kind: prefix
+    notes: "<root><album>/ — top-level common prefix; zero-byte marker object on create; names not starting with _ or ., max 100 chars"
+    fields:
+      - { name: album, type: string, key: pk, nullable: false }
+  - id: original
+    name: Original photo
+    store: originals
+    kind: prefix
+    notes: "<root><album>/<file>; JPG in GLACIER_IR, PNG/WebP/GIF stay STANDARD (preview-archive §Mục tiêu); web uploads land STANDARD then are copied in place"
+    fields:
+      - { name: album, type: string, key: fk, ref: album.album, nullable: false }
+      - { name: file, type: string, key: pk, nullable: false }
+      - { name: body, type: "image (jpeg|png|webp|gif)", nullable: false, pii: true, note: "Keeps EXIF/GPS; downloadable by every album viewer (owner's call)" }
+      - { name: storageClass, type: "GLACIER_IR|STANDARD", nullable: false }
+  - id: thumb
+    name: Thumbnail
+    store: derived
+    kind: prefix
+    notes: "_thumbs/<album>/<file>.webp — 480px WebP q75, EXIF-rotated; lazy or at process/import"
+    fields:
+      - { name: album, type: string, key: fk, ref: original.album, nullable: false }
+      - { name: file, type: string, key: fk, ref: original.file, nullable: false }
+      - { name: body, type: webp, nullable: false }
+  - id: view
+    name: View image
+    store: derived
+    kind: prefix
+    notes: "_views/<album>/<file>.jpg — JPG originals only; 2560px long edge, q~82, all metadata stripped, sRGB"
+    fields:
+      - { name: album, type: string, key: fk, ref: original.album, nullable: false }
+      - { name: file, type: string, key: fk, ref: original.file, nullable: false }
+      - { name: body, type: jpeg, nullable: false }
+  - id: face-crop
+    name: Face crop
+    store: derived
+    kind: prefix
+    notes: "_faces/<faceId>.jpg — 160px crop with margin, STANDARD; served only to viewers of the face's album"
+    fields:
+      - { name: faceId, type: string, key: fk, ref: face.faceId, nullable: false }
+      - { name: body, type: jpeg, nullable: false, pii: true, note: "Face image (biometric-adjacent, includes children)" }
+
+  # _config/access.yaml (s3-gallery §Permissions, admin-albums §Viewers)
+  - id: access-policy
+    name: access.yaml
+    store: config
+    kind: file
+    notes: "Cached 60s; missing/invalid -> ADMIN_EMAILS only (never fail open); written with If-Match / If-None-Match:*; serialised admins then users, emails sorted"
+    fields:
+      - { name: admins, type: "email[]", pii: true, note: "Spec only shows an example file (s3-gallery §Permissions)" }
+      - { name: users, type: "map<email, album[]>", pii: true, note: "Spec only shows an example file (s3-gallery §Permissions); users whose list becomes empty are removed" }
+
+  # _ai/index.json (ai-search §Lưu trữ; failed/deleted named by face-people §Dữ liệu as existing in the AI index)
+  - id: ai-index
+    name: AI index (header)
+    store: ai-data
+    kind: document
+    notes: "_ai/index.json — one file; conditional write + merge on conflict; tombstones so deleted entries don't come back"
+    fields:
+      - { name: version, type: number, nullable: false, note: "ai-search §Lưu trữ 'Nội dung:' list: 'phiên bản schema' (field name not given)" }
+      - { name: captionModel, type: string, nullable: false, note: "'Nội dung:' list: caption model name (field name not given)" }
+      - { name: embedModel, type: string, nullable: false, note: "'Nội dung:' list: embedding model name (field name not given)" }
+      - { name: failed, type: "map<key, ?>", note: "Not in the 'Nội dung:' list; prose only ('ghi nhận lỗi', left to builder); value shape not given" }
+      - { name: deleted, type: "map<key, timestamp>", note: "Not in the 'Nội dung:' list; spec only gives it as an example ('ví dụ ghi danh sách đã xóa kèm thời điểm')" }
+  - id: ai-entry
+    name: AI index entry
+    store: ai-data
+    kind: document
+    notes: "entries map \"<album>/<file>\" -> {caption, tags[], embedding, analyzedAt}; caption/tags in Vietnamese"
+    fields:
+      - { name: key, type: string, key: pk, nullable: false, note: "\"<album>/<file>\"" }
+      - { name: caption, type: string, nullable: false }
+      - { name: tags, type: "string[]", nullable: false, note: "5–12 tags" }
+      - { name: embedding, type: "base64 float32[1024]", nullable: false, note: "Spec: 'ví dụ base64 Float32', 1024 dims default" }
+      - { name: analyzedAt, type: timestamp, nullable: false }
+
+  # _ai/faces.json (face-people §Dữ liệu)
+  - id: faces-doc
+    name: faces.json (header)
+    store: ai-data
+    kind: document
+    notes: "_ai/faces.json — conditional write + merge + tombstones, same mechanism as the AI index (~1 MB at 3000 photos)"
+    fields:
+      - { name: failed, type: "map<key, ?>", nullable: false, note: "Listed in face-people §Dữ liệu ('failed tương tự index AI'); value shape not given" }
+      - { name: deleted, type: "map<key, timestamp>", nullable: false, note: "Listed in face-people §Dữ liệu ('tombstone như index AI')" }
+  - id: face-photo
+    name: Face-scanned photo
+    store: ai-data
+    kind: document
+    notes: "photos: \"<album>/<file>\" -> {at, faceIds[]} — recorded even with 0 faces so Rekognition is not called again"
+    fields:
+      - { name: key, type: string, key: pk, nullable: false }
+      - { name: at, type: timestamp, nullable: false }
+      - { name: faceIds, type: "string[]", nullable: false }
+  - id: face
+    name: Face
+    store: ai-data
+    kind: document
+    notes: "faces: faceId -> {album, file, box:{l,t,w,h}, personId}; person = global identity, id random"
+    fields:
+      - { name: faceId, type: string, key: pk, nullable: false, note: "Rekognition FaceId" }
+      - { name: album, type: string, nullable: false }
+      - { name: file, type: string, nullable: false }
+      - { name: box, type: "{l,t,w,h}", nullable: false }
+      - { name: personId, type: string, nullable: false }
+  - id: person-name
+    name: Person name (per album)
+    store: ai-data
+    kind: document
+    notes: "names: album -> {personId -> name}; shared by every viewer of the album; any viewer may set it (canEditPeople = canView)"
+    fields:
+      - { name: album, type: string, key: pk, nullable: false }
+      - { name: personId, type: string, key: pk, nullable: false }
+      - { name: name, type: string, nullable: false, pii: true, note: "1–50 chars, user text kept as typed" }
+  - id: merge
+    name: Merge log entry
+    store: ai-data
+    kind: document
+    notes: "merges: [{from, into, album, at, by}] — history so a wrong merge can be fixed by hand"
+    fields:
+      - { name: from, type: string, nullable: false, note: "personId merged away" }
+      - { name: into, type: string, nullable: false, note: "personId kept" }
+      - { name: album, type: string, nullable: false }
+      - { name: at, type: timestamp, nullable: false }
+      - { name: by, type: email, nullable: false, pii: true }
+
+  # Rekognition collection (face-people §Ràng buộc, §Nhận diện)
+  - id: rk-face
+    name: Rekognition face
+    store: rekognition
+    kind: collection
+    notes: "Collection FACES_COLLECTION (default gallery-faces), kept long-term in the owner's AWS account; ExternalImageId = stable hash of album/file"
+    fields:
+      - { name: FaceId, type: string, key: pk }
+      - { name: ExternalImageId, type: string, note: "Stable hash of \"<album>/<file>\" ([a-zA-Z0-9_.\\-:]+)" }
+      - { name: features, type: "face vector", pii: true, note: "Biometric, includes children" }
+
+relations:
+  - { from: original, to: album, card: n-1, via: album, label: "in album" }
+  - { from: thumb, to: original, card: 1-1, via: "album/file", label: "480px of" }
+  - { from: view, to: original, card: 1-1, via: "album/file", label: "2560px of (JPG)" }
+  - { from: ai-entry, to: original, card: 1-1, via: key, label: "describes" }
+  - { from: face-photo, to: original, card: 1-1, via: key, label: "scanned" }
+  - { from: face, to: face-photo, card: n-1, via: faceIds, label: "found in" }
+  - { from: face, to: rk-face, card: 1-1, via: faceId, label: "indexed as" }
+  - { from: face-crop, to: face, card: 1-1, via: faceId, label: "crop of" }
+  - { from: person-name, to: album, card: n-1, via: album, label: "scoped to" }
+  - { from: merge, to: album, card: n-1, via: album, label: "named in" }
+  - { from: access-policy, to: album, card: n-n, via: "users[email]", label: "grants" }

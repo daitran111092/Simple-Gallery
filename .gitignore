@@ -6,3 +6,4 @@ dist
 samples/
 .spike/
 samples-*/
+.DS_Store

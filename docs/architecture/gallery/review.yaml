@@ -1,0 +1,68 @@
+# Checklist mặc định (spec §5.4). SA bỏ/thêm mục theo dự án.
+# Luật: chỉ đặt `ok` khi có `evidence` cụ thể (file:line, link test, lệnh đã chạy); không có bằng chứng → `todo`.
+pre:   # review thiết kế (trước implement)
+  - { id: scope,         area: Phạm vi,          question: "Hệ thống nào, ai dùng, ai sở hữu, ranh giới ở đâu?", status: todo }
+  - { id: data,          area: Dữ liệu,          question: "Dữ liệu lưu ở đâu, nguồn gốc từ đâu, có PII không?", status: todo }
+  - { id: contracts,     area: Tích hợp,         question: "Hợp đồng tích hợp: sync/async, idempotency, version đã rõ?", status: todo }
+  - { id: security,      area: Bảo mật,          question: "AuthN/Z từng chặng, ranh giới tin cậy, secrets đã rõ?", status: todo }
+  - { id: resilience,    area: Lỗi & phục hồi,   question: "Phụ thuộc chết thì sao: retry, timeout, rollback?", status: issue, note: "Reader của _ai/index.json và _ai/faces.json chỉ JSON.parse rồi ép kiểu TS, không kiểm field có mặt/đúng kiểu (src/ai/index-store.ts:47, src/faces/face-store.ts:47); chỉ version (:54/:56) và embedding (decode, index-store.ts:57) được kiểm. Serializer luôn ghi đủ nên chỉ lộ khi file bị sửa tay/hỏng: lỗi xảy ra muộn ở chỗ dùng (vd. tags, box) thay vì lúc đọc. Không tính là chênh lệch từng field." }
+  - { id: nfr,           area: NFR,              question: "Mục tiêu độ trễ, tải, khả năng mở rộng là bao nhiêu?", status: todo }
+  - { id: operability,   area: Vận hành,         question: "Có log, metric, alert và audit trail cho từng flow?", status: todo }
+  - { id: deployment,    area: Triển khai,       question: "Môi trường, network zone, DR đã xác định?", status: todo }
+  - { id: decisions,     area: Quyết định,       question: "Các quyết định lớn đã ghi ADR?", status: todo }
+  - { id: audit-trail,   area: Audit trail,      question: "Thao tác nhạy cảm có ghi audit trail không sửa được?", status: todo }
+  - { id: authz,         area: Phân quyền,       question: "Ai được làm gì, kiểm tra quyền ở đâu?", status: todo }
+  - { id: customer-data, area: Dữ liệu khách hàng, question: "Dữ liệu khách hàng được bảo vệ, che, lưu giữ thế nào?", status: todo }
+post:  # review as-built (sau implement)
+  - { id: conformance,        area: Đúng thiết kế,      question: "Code có khớp intent, chênh lệch đã liệt kê hết?", status: issue, note: "32 chênh lệch (build.mjs --diff, 2026-12-09: 24 changed, 8 extra; trong đó 8 về dữ liệu ở tab Data), tất cả đã đối chiếu — xem deviations. Nặng nhất: index/faces.json chỉ ghi S3 khi hàng đợi rỗng; 'Analyze now' dùng endpoint /analyze + hàng đợi analyzer riêng thay vì endpoint/hàng đợi process chung (nút vẫn có như spec); thứ tự xoá album (cache, faces) khác spec." }
+  - { id: unexpected-deps,    area: Phụ thuộc lạ,       question: "Có phụ thuộc nào ngoài thiết kế không?", status: ok, evidence: "package.json:19-33 — mọi dependency đều có trong spec hoặc 'left to builder' (zod cho structured output, p-limit, lib-storage multipart, jose cho JWT)" }
+  - { id: layer-violations,   area: Vi phạm tầng,       question: "Có lời gọi nào vượt tầng hoặc đi ngược chiều?", status: todo }
+  - { id: deviations-decided, area: Chênh lệch,         question: "Mọi chênh lệch đều đã có quyết định và người phụ trách?", status: todo }
+  - { id: nfr-evidence,       area: Bằng chứng NFR,     question: "Có kết quả load test và security scan?", status: todo }
+  - { id: ops-readiness,      area: Sẵn sàng vận hành,  question: "Có runbook, dashboard, alert cho hệ thống?", status: todo }
+  - { id: tech-debt,          area: Nợ kỹ thuật,        question: "Nợ kỹ thuật đã được ghi lại và có kế hoạch?", status: todo }
+  - { id: audit-trail,        area: Audit trail,        question: "Audit trail đã ghi đúng và không sửa được?", status: issue, note: "Không có audit trail cho thao tác admin (cấp quyền, xoá ảnh/album) ngoài console log; chỉ merges trong faces.json ghi `by` (src/faces/face-store.ts:362). Spec cũng không yêu cầu — SA quyết định có cần không." }
+  - { id: authz,              area: Phân quyền,         question: "Kiểm tra quyền có ở mọi endpoint nhạy cảm?", status: ok, evidence: "src/app.ts:88 (JWT mọi route trừ /healthz, /static); guard() src/app.ts:59-67 dùng ở /a, /cover, /thumb, /view, /photo, /download (app.ts:167,198,205,213,231); /face qua guard (src/faces/people-routes.ts:40); đặt tên canEditPeople (people-routes.ts:56); /admin requireAdmin + requireSameOrigin (src/admin/routes.ts:148-149); /search lọc theo candidates được xem (app.ts:133-157)" }
+  - { id: customer-data,      area: Dữ liệu khách hàng, question: "Dữ liệu khách hàng được mã hoá, che khi log?", status: todo, note: "PII theo tab Data: email (access.yaml admins/users, merges.by), tên người theo album (faces.json names), ảnh crop mặt _faces/, ảnh gốc còn EXIF/GPS, vector mặt trong Rekognition. Chưa kiểm SSE của bucket. Câu tìm kiếm được log nguyên văn khi lỗi (src/app.ts:117,160); dữ liệu khuôn mặt lưu lâu dài trong Rekognition." }
+
+# Chênh lệch intent ↔ as-built (build.mjs --diff, 2026-12-08). decision do SA chọn: fix-code | update-intent | accept.
+deviations:
+  # --- dữ liệu / thứ tự ghi (quan trọng nhất)
+  - { ref: "flow:analyze/step:a-write", type: changed, decision: todo, owner: "", note: "Index chỉ ghi S3 khi hàng đợi analyzer rỗng (flushQuietly, src/ai/analyzer.ts:139), không ghi từng ảnh; restart giữa chừng mất các caption đã trả tiền." }
+  - { ref: "flow:analyze/step:a-merge", type: changed, decision: todo, owner: "", note: "Merge khi xung đột ETag nằm trong ConditionalJsonDoc.write (json-doc.ts:131), chạy lúc flush, tối đa MAX_WRITE_ATTEMPTS." }
+  - { ref: "flow:analyze/step:a-fail", type: changed, decision: todo, owner: "", note: "Lỗi caption ghi vào index trong RAM (markFailed), lên S3 cùng lần flush." }
+  - { ref: "flow:delete-album/step:d-cache", type: changed, decision: todo, owner: "", note: "Cache bị xoá ngay sau khi xoá S3, trước khi dọn AI index/faces (spec: sau cùng)." }
+  - { ref: "flow:delete-album/step:d-faces", type: changed, decision: todo, owner: "", note: "faces.json được gỡ + flush trước, rồi mới DeleteFaces Rekognition (clearFacesOf, src/faces/setup.ts:59-65) — fail-closed hợp lý. Ảnh crop _faces/ bị xoá bởi deleteFaces chứ không cùng _thumbs/_views." }
+  - { ref: "flow:upload/step:u-refresh", type: changed, decision: todo, owner: "", note: "admin.js gọi /process trước rồi mới /refresh (public/admin.js:235-238); spec: refresh rồi process." }
+  - { ref: "flow:upload/step:u-stale", type: extra, decision: todo, owner: "", note: "Presign xoá thumb/view/AI/face cũ cùng tên (ảnh gốc bị xoá ngoài app) — phòng ảnh mới thừa hưởng dữ liệu cũ." }
+  # --- mô hình dữ liệu (tab Data; build.mjs --diff 2026-12-09). nullable as-built: serializer cho file app ghi, parser cho access.yaml (SKILL.md Mode 2.6)
+  - { ref: "entity:ai-index", type: changed, decision: todo, owner: "", note: "Do failed, deleted bên dưới; version/captionModel/embedModel/entries khớp danh sách 'Nội dung:' của ai-search §Lưu trữ (src/ai/index-store.ts:78-85)." }
+  - { ref: "entity:ai-index/field:failed", type: changed, decision: todo, owner: "", note: "Code luôn ghi failed[key] = {reason, at} (src/ai/index-store.ts:8,83) — có thời điểm để so với tombstone (:103). Spec ai-search không có failed trong danh sách 'Nội dung:', chỉ nói 'ghi nhận lỗi' (để lại cho người làm), không định nghĩa dạng (intent map<key, ?>). Nhiều khả năng update-intent." }
+  - { ref: "entity:ai-index/field:deleted", type: changed, decision: todo, owner: "", note: "Code luôn ghi deleted[key] = thời điểm xoá (src/ai/index-store.ts:15,84,119); spec ai-search chỉ đưa tombstone làm ví dụ ('ví dụ ghi danh sách đã xóa kèm thời điểm'), không trong danh sách 'Nội dung:'. Code chọn đúng phương án ví dụ → nhiều khả năng update-intent." }
+  - { ref: "entity:faces-doc", type: changed, decision: todo, owner: "", note: "Do failed (kiểu) và version (thừa) bên dưới; photos/faces/names/merges/deleted khớp spec face-people §Dữ liệu (src/faces/face-store.ts:70-78)." }
+  - { ref: "entity:faces-doc/field:failed", type: changed, decision: todo, owner: "", note: "failed[key] = {reason, at} (src/faces/face-store.ts:11), giống index AI; spec: 'failed tương tự index AI' không định nghĩa dạng (intent map<key, ?>)." }
+  - { ref: "entity:faces-doc/field:version", type: extra, decision: todo, owner: "", note: "faces.json có version: 1 (face-store.ts:33,71), reader từ chối version khác (:56); spec face-people không liệt kê version (chỉ index AI có 'phiên bản schema')." }
+  - { ref: "entity:face", type: changed, decision: todo, owner: "", note: "Do field confidence thừa bên dưới; faceId/album/file/box{l,t,w,h}/personId khớp spec." }
+  - { ref: "entity:face/field:confidence", type: extra, decision: todo, owner: "", note: "Mỗi mặt lưu thêm confidence = Rekognition Face.Confidence (0 khi thiếu, src/faces/recognizer.ts:150; face-store.ts:12,186); không có trong shape của spec, nhưng face-people §Để lại cho người làm (dòng 127) để người làm chọn 'mặt rõ nhất' theo kích thước box/độ tin cậy → nhiều khả năng accept/update-intent. Hiện ghi mà không đọc: ảnh đại diện chọn theo diện tích box (face-store.ts:298)." }
+  # --- hàng đợi AI / khuôn mặt
+  - { ref: "flow:analyze-now/step:n-enqueue", type: changed, decision: todo, owner: "", note: "Nút Analyze now có như spec, nhưng gọi endpoint riêng POST …/analyze (src/admin/routes.ts:356) và xếp vào hàng đợi của Analyzer (routes.ts:361); spec: endpoint process + hàng đợi chung là điểm móc duy nhất (preview-archive §Upload qua web, ai-search §Khi nào phân tích). Khác endpoint chỉ là nhãn nên diff không bắt — ghi ở đây." }
+  - { ref: "flow:analyze/step:a-start", type: changed, decision: todo, owner: "", note: "Processor bắn hook onProcessed sang hàng đợi riêng của Analyzer (pLimit 2, src/server.ts:39) — fire-and-forget." }
+  - { ref: "flow:analyze/step:a-upsert", type: extra, decision: todo, owner: "", note: "Bước ghi RAM tách khỏi ghi S3 (xem a-write)." }
+  - { ref: "flow:faces/step:f-start", type: changed, decision: todo, owner: "", note: "Nhận diện mặt do Analyzer gọi (faceStep), không phải Processor; FaceRecognizer chạy tuần tự pLimit(1)." }
+  - { ref: "flow:faces/step:f-read", type: changed, decision: todo, owner: "", note: "Không đọc lại S3: dùng chung buffer ảnh xem của bước caption, resize 1920px." }
+  - { ref: "flow:faces/step:f-crop", type: changed, decision: todo, owner: "", note: "Crop lưu trong vòng lặp riêng sau khi gán person cho mọi mặt (recognizer.ts:164-168)." }
+  - { ref: "flow:faces/step:f-record", type: extra, decision: todo, owner: "", note: "recordPhoto vào RAM; faces.json lên S3 khi hàng đợi rỗng (như a-write)." }
+  # --- tìm kiếm
+  - { ref: "flow:search/step:s-load", type: changed, decision: todo, owner: "", note: "Index nạp trong Searcher.search sau khi embed (searcher.ts:15)." }
+  - { ref: "flow:search/step:s-embed-rest", type: changed, decision: todo, owner: "", note: "Câu chỉ có tên → không gọi Voyage (app.ts:143) — đúng ý spec 'phần còn lại rỗng'." }
+  # --- xem ảnh
+  - { ref: "flow:view/step:v-ensure", type: extra, decision: todo, owner: "", note: "Tạo ảnh xem dự phòng giao cho Processor.ensureView (dedupe, dùng chung limiter)." }
+  - { ref: "flow:view/step:v-head", type: changed, decision: todo, owner: "", note: "Do Processor thực hiện (xem v-ensure)." }
+  - { ref: "flow:view/step:v-gen", type: changed, decision: todo, owner: "", note: "Do Processor thực hiện (xem v-ensure)." }
+  - { ref: "flow:view/step:v-save", type: changed, decision: todo, owner: "", note: "Do Processor thực hiện (xem v-ensure)." }
+  # --- quyền / đặt tên
+  - { ref: "flow:grant/step:g-gate", type: extra, decision: todo, owner: "", note: "writeGate đọc access.yaml (uncached) rồi PolicyEditor đọc lại lần nữa — 2 GET mỗi lần ghi." }
+  - { ref: "flow:people-naming/step:p-valid", type: changed, decision: todo, owner: "", note: "moved: validate tên (cleanName, people-routes.ts:64) chạy sau kiểm quyền + person-in-album (people-routes.ts:55-59) thay vì trước, để người lạ không học được gì từ lỗi validate (comment :54). Spec face-people §API không nói thứ tự — intent đặt validate trước là giả định. CSRF (requireSameOrigin, :49) vẫn chạy đầu tiên, khớp intent (p-csrf)." }
+  # --- import / khác
+  - { ref: "flow:import/step:i-head", type: changed, decision: todo, owner: "", note: "Liệt kê originals/_views/_thumbs một lần trước vòng lặp thay vì kiểm từng ảnh; upload dùng If-None-Match chống ghi đè." }
+  - { ref: "component:preview", type: extra, decision: todo, owner: "", note: "scripts/preview.ts — server dev với dữ liệu giả, không deploy." }

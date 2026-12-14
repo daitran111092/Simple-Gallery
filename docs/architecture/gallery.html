@@ -1,0 +1,1253 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Gallery — System Architecture</title>
+
+<!-- Prevent theme flash: resolve theme before paint -->
+<script>
+  (function () {
+    try {
+      var t = localStorage.getItem('gallery-arch-theme');
+      if (!t) t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      document.documentElement.setAttribute('data-theme', t);
+    } catch (e) {}
+  })();
+</script>
+
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+<style>
+/* ============================================================
+   Kafi Design System tokens — light / dark
+   kafi-design-system v2.2: border-only cards, Inter, green-only
+   accent (#00C694), left sidebar nav (§5.6), §11 dark surfaces.
+   ============================================================ */
+:root {
+  --font: 'Inter', system-ui, sans-serif;
+  --mono: ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, monospace;
+
+  --kafi-green: #00C694;
+  --kafi-green-soft: rgba(0,198,148,0.10);
+  --kafi-green-ring: rgba(0,198,148,0.16);
+
+  /* Light */
+  --page-bg:        #F2F4F7;
+  --node-bg:        #FFFFFF;
+  --surface-bar:    #FFFFFF;
+  --surface-side:   #FFFFFF;
+  --surface-panel:  #FFFFFF;
+  --section-alt:    #FAFCFB;
+
+  --text-primary:   #101820;
+  --text-secondary: #585667;
+  --text-muted:     #9095A0;
+
+  --lane-bg:        rgba(16,24,32,0.025);
+  --lane-border:    rgba(0,0,0,0.12);
+  --note-bg:        #FFFFFF;
+  --label-bg:       #F2F4F7;
+
+  --edge:           rgba(0,0,0,0.26);
+  --border-card:    1.5px solid rgba(0,0,0,0.10);
+  --border-thin:    1px solid rgba(0,0,0,0.07);
+  --border-soft:    rgba(0,0,0,0.14);
+
+  --shadow-sm:    0 1px 4px rgba(0,0,0,0.05);
+  --shadow-md:    0 3px 12px rgba(0,0,0,0.10);
+  --shadow-panel: -6px 0 24px rgba(0,0,0,0.07);
+
+  --radius-card: 14px;
+  --radius-pill: 999px;
+}
+
+:root[data-theme="dark"] {
+  --page-bg:        #080D12;
+  --node-bg:        #0E151D;   /* §11.2 solid elevated surface */
+  --surface-bar:    #0C1219;
+  --surface-side:   #0C1219;
+  --surface-panel:  #0C1219;
+  --section-alt:    rgba(255,255,255,0.03);
+
+  --text-primary:   #F0F4F8;
+  --text-secondary: #A8B5C0;
+  --text-muted:     #7C8794;
+
+  --lane-bg:        rgba(255,255,255,0.022);
+  --lane-border:    rgba(255,255,255,0.10);
+  --note-bg:        #0E151D;
+  --label-bg:       #0B1117;
+
+  --edge:           rgba(255,255,255,0.24);
+  --border-card:    1.5px solid rgba(255,255,255,0.13);
+  --border-thin:    1px solid rgba(255,255,255,0.08);
+  --border-soft:    rgba(255,255,255,0.18);
+
+  --shadow-sm:    0 0 0 1px rgba(255,255,255,0.05);
+  --shadow-md:    0 3px 16px rgba(0,0,0,0.45);
+  --shadow-panel: -8px 0 32px rgba(0,0,0,0.55);
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; height: 100%;
+  background: var(--page-bg);
+  color: var(--text-primary);
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ---------- Top bar ---------- */
+.topbar {
+  height: 56px; display: flex; align-items: center; gap: 12px;
+  padding: 0 20px;
+  background: var(--surface-bar);
+  border-bottom: var(--border-thin);
+  box-shadow: var(--shadow-sm);
+  position: sticky; top: 0; z-index: 40;
+}
+.topbar__brand { display: flex; align-items: baseline; gap: 9px; min-width: 0; }
+.topbar__logo { font-size: 14.5px; font-weight: 700; letter-spacing: 0.02em; color: var(--text-primary); white-space: nowrap; }
+.topbar__logo .dot { color: var(--kafi-green); }
+.topbar__crumbs { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-secondary); min-width: 0; overflow: hidden; }
+.crumb { white-space: nowrap; }
+.crumb.is-current { color: var(--text-primary); font-weight: 600; }
+.crumb__sep { color: var(--text-muted); }
+.topbar__spacer { flex: 1; }
+
+.btn-toggle {
+  display: inline-flex; align-items: center; gap: 7px;
+  height: 34px; padding: 0 14px;
+  border: var(--border-card); border-radius: var(--radius-pill);
+  background: transparent; color: var(--text-secondary);
+  font-family: var(--font); font-size: 12.5px; font-weight: 600; cursor: pointer;
+  transition: border-color 0.16s, color 0.16s;
+}
+.btn-toggle:hover { border-color: var(--kafi-green); color: var(--text-primary); }
+.btn-toggle .ic { font-size: 14px; line-height: 1; }
+
+/* ---------- App layout: sidebar | canvas | panel ---------- */
+.app { display: flex; height: calc(100vh - 56px); min-height: 0; }
+
+/* ---------- Sidebar nav (DS §5.6) ---------- */
+.sidebar {
+  width: 210px; flex-shrink: 0;
+  background: var(--surface-side);
+  border-right: var(--border-thin);
+  display: flex; flex-direction: column;
+  padding: 8px 0; overflow-y: auto;
+}
+.sidebar__brand { padding: 8px 18px 12px; }
+.sidebar__brand-title { font-size: 13px; font-weight: 700; color: var(--text-primary); }
+.sidebar__brand-sub { font-size: 10.5px; color: var(--text-muted); margin-top: 2px; }
+.nav-item {
+  padding: 8px 18px; font-size: 12.5px; font-weight: 500;
+  color: var(--text-secondary); cursor: pointer;
+  border-left: 2px solid transparent; transition: all 0.12s;
+}
+.nav-item:hover { color: var(--text-primary); }
+.nav-item.is-active {
+  border-left: 2px solid var(--kafi-green);
+  background: var(--kafi-green-soft);
+  color: var(--kafi-green); font-weight: 600;
+}
+.nav-group { margin-top: 14px; }
+.nav-group__label {
+  padding: 4px 18px; font-size: 9.5px; font-weight: 700;
+  letter-spacing: 0.11em; text-transform: uppercase; color: var(--text-muted);
+}
+.nav-subitem {
+  padding: 7px 18px 7px 26px; font-size: 12.5px; font-weight: 500;
+  color: var(--text-secondary); cursor: pointer;
+  border-left: 2px solid transparent; transition: all 0.12s;
+}
+.nav-subitem:hover { color: var(--text-primary); }
+.nav-subitem.is-active {
+  border-left: 2px solid var(--kafi-green);
+  background: var(--kafi-green-soft);
+  color: var(--kafi-green); font-weight: 600;
+}
+
+/* ---------- Canvas ---------- */
+.canvas-area {
+  flex: 1; min-width: 0; overflow: auto; padding: 22px 24px;
+  background:
+    radial-gradient(circle at 1px 1px, rgba(127,127,127,0.10) 1px, transparent 0) 0 0 / 26px 26px,
+    var(--page-bg);
+}
+.canvas-viewport { position: relative; }
+.stage { position: relative; transform-origin: top left; }
+.stage__edges { position: absolute; inset: 0; overflow: visible; z-index: 1; pointer-events: none; }
+
+/* ---------- Lanes ---------- */
+.lane { position: absolute; z-index: 0; border: 1.2px dashed var(--lane-border); background: var(--lane-bg); border-radius: 18px; }
+.lane__label {
+  position: absolute; top: 9px; left: 15px;
+  font-size: 9.5px; font-weight: 700; letter-spacing: 0.11em;
+  text-transform: uppercase; color: var(--text-muted); white-space: nowrap;
+}
+
+/* ---------- Nodes ---------- */
+.node {
+  position: absolute; z-index: 2;
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 11px 14px;
+  background: var(--node-bg); border: var(--border-card);
+  border-radius: var(--radius-card); box-shadow: var(--shadow-sm);
+  cursor: pointer; overflow: hidden;
+  transition: box-shadow 0.16s ease, transform 0.16s ease, border-color 0.16s ease, opacity 0.16s ease;
+}
+.node:hover { box-shadow: var(--shadow-md); transform: translateY(-1px); }
+.node.is-linked { border-color: rgba(0,198,148,0.55); }
+.node.is-flow   { border-color: rgba(0,198,148,0.65); }
+.node.is-dim    { opacity: 0.28; }
+.node.is-selected { border: 1.5px solid var(--kafi-green); box-shadow: 0 0 0 3px var(--kafi-green-ring); }
+.node__cat { font-size: 9px; font-weight: 700; letter-spacing: 0.10em; text-transform: uppercase; color: var(--text-muted); }
+.node__head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.node__name { font-size: 13.5px; font-weight: 700; color: var(--text-primary); line-height: 1.25; }
+.node__port { font-family: var(--mono); font-size: 10.5px; font-weight: 600; color: var(--text-secondary); border: 1px solid var(--border-soft); border-radius: 6px; padding: 1px 6px; white-space: nowrap; }
+.node__tech { font-size: 11px; color: var(--text-secondary); line-height: 1.4; }
+.node__drill { position: absolute; top: 9px; right: 11px; font-size: 12px; color: var(--kafi-green); opacity: 0.85; }
+.node__step {
+  position: absolute; top: -9px; left: -9px;
+  width: 20px; height: 20px; border-radius: 50%;
+  background: var(--kafi-green); color: #fff;
+  font-size: 11px; font-weight: 700;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.25);
+}
+
+/* ---------- Annotation notes ---------- */
+.note {
+  position: absolute; z-index: 2;
+  border: 1.2px dashed var(--lane-border); border-radius: 12px;
+  background: var(--note-bg); padding: 10px 12px;
+  font-size: 10.5px; line-height: 1.55; color: var(--text-secondary);
+  box-shadow: var(--shadow-sm);
+}
+.note.is-dim { opacity: 0.28; }
+.note__title { font-size: 9px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: var(--text-muted); margin-bottom: 5px; }
+.note b { color: var(--text-primary); font-weight: 700; }
+.note .arr { color: var(--kafi-green); font-weight: 700; }
+
+/* ---------- SVG edges ---------- */
+.edge path { fill: none; stroke: var(--edge); stroke-width: 1.6; marker-end: url(#arrow); transition: stroke 0.15s ease, stroke-width 0.15s ease, opacity 0.15s ease; }
+.edge .edge__label { fill: var(--text-muted); font-family: var(--font); font-size: 10px; font-weight: 600; }
+.edge .edge__labelbg { fill: var(--label-bg); }
+.edge.is-hot path { stroke: var(--kafi-green); stroke-width: 2.4; marker-end: url(#arrow-hot); }
+.edge.is-hot .edge__label { fill: var(--kafi-green); }
+.edge.is-dim { opacity: 0.14; }
+.edge.is-ghost path { opacity: 0.09; stroke-width: 1.2; marker-end: none; }
+.edge.is-faded { opacity: 0.22; }
+#arrow path { fill: var(--edge); stroke: none; }
+#arrow-hot path { fill: var(--kafi-green); stroke: none; }
+
+/* ---------- Detail / overview / flow panel ---------- */
+.panel { width: 440px; flex-shrink: 0; background: var(--surface-panel); border-left: var(--border-card); box-shadow: var(--shadow-panel); display: flex; flex-direction: column; overflow: hidden; }
+.panel__header { padding: 18px 22px 14px; border-bottom: var(--border-thin); position: relative; }
+.panel__cat { font-size: 9.5px; font-weight: 700; letter-spacing: 0.10em; text-transform: uppercase; color: var(--text-muted); margin-bottom: 6px; }
+.panel__titlerow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.panel__title { font-size: 18px; font-weight: 700; color: var(--text-primary); line-height: 1.3; }
+.panel__port { font-family: var(--mono); font-size: 11.5px; font-weight: 600; color: var(--text-secondary); border: 1px solid var(--border-soft); border-radius: 7px; padding: 2px 8px; }
+.panel__tech { margin-top: 6px; font-size: 12px; color: var(--text-secondary); }
+.panel__close { position: absolute; top: 16px; right: 18px; width: 28px; height: 28px; border: var(--border-thin); border-radius: 8px; background: transparent; color: var(--text-muted); cursor: pointer; font-size: 15px; line-height: 1; }
+.panel__close:hover { color: var(--text-primary); border-color: var(--border-soft); }
+.panel.no-close .panel__close { display: none; }
+.panel__body { flex: 1; overflow-y: auto; padding: 16px 22px 24px; }
+
+.backlink { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 14px; font-size: 11.5px; font-weight: 600; color: var(--kafi-green); cursor: pointer; }
+.backlink:hover { text-decoration: underline; }
+
+.psection { margin-bottom: 20px; }
+.psection:last-child { margin-bottom: 0; }
+.psection__label { font-size: 10px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); margin-bottom: 9px; }
+.psection p { margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--text-secondary); }
+.plist { margin: 0; padding: 0; list-style: none; }
+.plist li { position: relative; padding: 4px 0 4px 16px; font-size: 12.5px; line-height: 1.55; color: var(--text-secondary); }
+.plist li::before { content: ""; position: absolute; left: 2px; top: 10px; width: 5px; height: 5px; border-radius: 50%; background: var(--kafi-green); }
+
+.conn { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: var(--border-thin); border-radius: 10px; margin-bottom: 7px; cursor: pointer; transition: border-color 0.14s ease, background 0.14s ease; }
+.conn:hover { border-color: var(--kafi-green); background: var(--kafi-green-soft); }
+.conn__dir { font-family: var(--mono); font-size: 13px; font-weight: 700; color: var(--kafi-green); width: 16px; text-align: center; flex-shrink: 0; }
+.conn__name { font-size: 12.5px; font-weight: 600; color: var(--text-primary); flex: 1; }
+.conn__label { font-size: 10px; font-weight: 600; color: var(--text-muted); background: var(--section-alt); border: var(--border-thin); border-radius: var(--radius-pill); padding: 1px 8px; white-space: nowrap; }
+
+/* Flow step list */
+.phase-label { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); margin: 16px 0 8px; }
+.phase-label:first-child { margin-top: 0; }
+.step { display: flex; gap: 11px; padding: 9px 8px; border-radius: 10px; cursor: default; transition: background 0.14s ease, opacity 0.14s ease; }
+.step:not(.step--disabled):hover { background: var(--kafi-green-soft); }
+.step--disabled { opacity: 0.34; }
+.step--disabled .step__num { background: var(--text-muted); }
+.phase-label.is-off { opacity: 0.4; }
+
+/* Subflow checkboxes — toolbar above the diagram */
+.canvas-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: -2px 0 18px; }
+.canvas-toolbar:empty { display: none; }
+.canvas-toolbar__label { font-size: 9.5px; font-weight: 700; letter-spacing: 0.10em; text-transform: uppercase; color: var(--text-muted); margin-right: 2px; }
+.subflow {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 6px 13px; font-size: 12px; font-weight: 600;
+  color: var(--text-secondary); cursor: pointer;
+  border: var(--border-card); border-radius: var(--radius-pill);
+  background: var(--node-bg); transition: border-color 0.14s, color 0.14s, background 0.14s;
+}
+.subflow:hover { color: var(--text-primary); border-color: var(--border-soft); }
+.subflow.is-on { border-color: var(--kafi-green); color: var(--kafi-green); background: var(--kafi-green-soft); }
+.subflow input { width: 14px; height: 14px; margin: 0; accent-color: var(--kafi-green); cursor: pointer; flex-shrink: 0; }
+.step__num { flex-shrink: 0; width: 20px; height: 20px; border-radius: 50%; background: var(--kafi-green); color: #fff; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; margin-top: 1px; }
+.step__main { flex: 1; min-width: 0; }
+.step__route { font-size: 12px; font-weight: 600; color: var(--text-primary); line-height: 1.4; }
+.step__route .ar { color: var(--kafi-green); }
+.step__act { font-size: 11.5px; color: var(--text-secondary); line-height: 1.45; margin-top: 1px; }
+
+/* Call-detail toggle + per-step detail block */
+.flow-toolbar { margin: -4px 0 14px; }
+.btn-detail {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 30px; padding: 0 13px;
+  border: var(--border-card); border-radius: var(--radius-pill);
+  background: transparent; color: var(--text-secondary);
+  font-family: var(--font); font-size: 11.5px; font-weight: 600; cursor: pointer;
+  transition: border-color 0.16s, color 0.16s, background 0.16s;
+}
+.btn-detail:hover { border-color: var(--kafi-green); color: var(--text-primary); }
+.btn-detail.is-on { border-color: var(--kafi-green); color: var(--kafi-green); background: var(--kafi-green-soft); }
+.step__det {
+  margin-top: 8px; padding: 9px 11px;
+  border: var(--border-thin); border-radius: 9px; background: var(--section-alt);
+}
+.step__det-tag {
+  display: inline-block; margin-bottom: 7px;
+  font-size: 8.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+  color: var(--text-muted); border: var(--border-thin); border-radius: var(--radius-pill); padding: 1px 8px;
+}
+.det-row { display: grid; grid-template-columns: 48px 1fr; gap: 2px 8px; align-items: start; }
+.det-row .k { font-size: 9px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-muted); padding-top: 2px; }
+.det-row .v { font-size: 11px; color: var(--text-secondary); font-family: var(--mono); word-break: break-word; line-height: 1.55; }
+.det-row .v.src { color: var(--text-muted); font-size: 10px; }
+.det-row .v.is-note { font-family: var(--font); font-style: italic; }
+
+.legend-row { display: flex; align-items: center; gap: 10px; padding: 5px 0; font-size: 12px; color: var(--text-secondary); }
+.legend-swatch { width: 22px; height: 14px; border: 1.2px dashed var(--lane-border); background: var(--lane-bg); border-radius: 5px; flex-shrink: 0; }
+.legend-line { width: 22px; height: 0; border-top: 1.6px solid var(--edge); flex-shrink: 0; }
+.legend-line.hot { border-top-color: var(--kafi-green); border-top-width: 2.4px; }
+.hint { margin-top: 2px; padding: 11px 13px; border: var(--border-thin); border-radius: 10px; background: var(--section-alt); font-size: 12px; line-height: 1.55; color: var(--text-secondary); }
+
+/* ---------- Responsive ---------- */
+@media (max-width: 1024px) {
+  .app { flex-direction: column; height: auto; }
+  .sidebar { width: auto; flex-direction: row; align-items: center; gap: 2px; overflow-x: auto; padding: 8px 12px; border-right: none; border-bottom: var(--border-thin); }
+  .sidebar__brand { display: none; }
+  .nav-group { margin-top: 0; display: flex; align-items: center; gap: 2px; }
+  .nav-group__label { padding: 0 8px 0 12px; }
+  .nav-item, .nav-subitem { white-space: nowrap; border-left: none; border-bottom: 2px solid transparent; padding: 6px 12px; }
+  .nav-item.is-active, .nav-subitem.is-active { border-left: none; border-bottom: 2px solid var(--kafi-green); }
+  .canvas-area { overflow: visible; }
+  .panel { width: auto; border-left: none; border-top: var(--border-card); box-shadow: none; max-height: 65vh; }
+}
+</style>
+</head>
+
+<body>
+  <header class="topbar">
+    <div class="topbar__brand">
+      <span class="topbar__logo">Gallery<span class="dot">·</span></span>
+      <nav class="topbar__crumbs" id="crumbs"></nav>
+    </div>
+    <div class="topbar__spacer"></div>
+    <button class="btn-toggle" id="themeToggle" title="Toggle light / dark">
+      <span class="ic" id="themeIcon">🌙</span>
+      <span id="themeLabel">Dark</span>
+    </button>
+  </header>
+
+  <div class="app">
+    <aside class="sidebar" id="sidebar"></aside>
+
+    <div class="canvas-area" id="canvasArea">
+      <div class="canvas-toolbar" id="canvasToolbar"></div>
+      <div class="canvas-viewport" id="viewport">
+        <div class="stage" id="stage">
+          <svg class="stage__edges" id="edges" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M0,0 L8,4 L0,8 Z" />
+              </marker>
+              <marker id="arrow-hot" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M0,0 L8,4 L0,8 Z" />
+              </marker>
+            </defs>
+          </svg>
+        </div>
+      </div>
+    </div>
+
+    <aside class="panel" id="panel">
+      <div class="panel__header" id="panelHeader"></div>
+      <button class="panel__close" id="panelClose" title="Close">✕</button>
+      <div class="panel__body" id="panelBody"></div>
+    </aside>
+  </div>
+
+<script>
+/* ============================================================
+   KOSMO System Architecture — interactive viewer
+   ------------------------------------------------------------
+   A "graph" = { width, height, lanes[], nodes[], notes[], edges[] }.
+   Renderer is graph-agnostic.
+
+   VIEWS (left sidebar) are data-driven:
+     - type 'arch'  -> render a graph as-is
+     - type 'flow'  -> render a base graph, then OVERLAY an ordered
+                       path (numbered, highlighted) and dim the rest.
+   Adding a new flow = add an entry to VIEWS with its steps[].
+
+   DRILL-DOWN: give any arch node a `detail` graph -> a button appears.
+
+   Coordinates are a fixed design space (1535 × 956) taken from
+   kosmo-system-architecture.excalidraw; the stage scales to fit.
+   ============================================================ */
+
+const SVGNS = 'http://www.w3.org/2000/svg';
+
+/* ╔══════════════════════════════════════════════════════════════════╗
+   ║  EDIT BELOW — YOUR DATA ONLY                                       ║
+   ║  Replace ROOT_GRAPH, the *_FLOW consts, and VIEWS with your system.║
+   ║  Everything after the "END EDIT" banner is the reusable engine.    ║
+   ║  Coords are a fixed design canvas (graph.width × graph.height);     ║
+   ║  the stage auto-scales to fit. The KOSMO content below is a worked  ║
+   ║  example of every feature: lanes, nodes, notes, edges, flows        ║
+   ║  (numbered paths), phaseFlows (subflow filter) + det (call detail). ║
+   ╚══════════════════════════════════════════════════════════════════╝ */
+
+/* ---------- Root graph: Gallery (Railway · Cloudflare Access · S3) ---------- */
+const ROOT_GRAPH = {
+  width: 1600, height: 860,
+  lanes: [
+    { label: 'Clients',                                  box: { x: 30,   y: 150, w: 250, h: 680 } },
+    { label: 'Edge · Cloudflare',                        box: { x: 305,  y: 150, w: 240, h: 360 } },
+    { label: 'Railway · gallery server (Node 22 · Hono)', box: { x: 570,  y: 150, w: 710, h: 500 } },
+    { label: 'AWS S3 bucket',                            box: { x: 570,  y: 675, w: 710, h: 155 } },
+    { label: 'AI & recognition · external',              box: { x: 1305, y: 150, w: 270, h: 500 } },
+  ],
+  notes: [
+    {
+      box: { x: 30, y: 18, w: 515, h: 112 },
+      title: 'Access model',
+      html: 'Google login <span class="arr">→</span> Cloudflare Access <span class="arr">→</span> JWT (email) verified by the app.<br>'
+          + '<b>Who sees what</b> = <code>_config/access.yaml</code> on S3 (60 s cache): <b>admins</b> see every album, <b>users</b> map email <span class="arr">→</span> albums. '
+          + 'File missing / invalid <span class="arr">→</span> only <code>ADMIN_EMAILS</code> get in (never fail-open).'
+    },
+    {
+      box: { x: 570, y: 18, w: 710, h: 112 },
+      title: 'One photo, four copies',
+      html: '<b>Original</b> <code>&lt;album&gt;/&lt;file&gt;</code> → GLACIER_IR (cheap, ms retrieval, read only on download) · '
+          + '<b>View</b> <code>_views/</code> 2560 px JPEG (lightbox) · <b>Thumb</b> <code>_thumbs/</code> 480 px WebP · '
+          + '<b>AI input</b> 1024 px (Claude) / 1920 px (Rekognition), never stored.<br>'
+          + 'All image decoding shares one limiter: <b>pLimit(2)</b> (24 MP ≈ 250 MB each).'
+    },
+    {
+      box: { x: 1305, y: 675, w: 270, h: 155 },
+      title: 'Not drawn (reduce crossings)',
+      html: '• CLI <span class="arr">→</span> Claude / Voyage / Rekognition (import + ai-index analyze locally)<br>'
+          + '• routes <span class="arr">→</span> Faces (people row, names in search)<br>'
+          + '• Analyzer / Searcher <span class="arr">→</span> <code>_ai/index.json</code> · Faces <span class="arr">→</span> <code>_faces/</code> crops<br>'
+          + '• Browser <span class="arr">→</span> S3 presigned GET of <code>_views/</code><br>'
+          + '• Faces set up in background after boot'
+    },
+  ],
+  nodes: [
+    {
+      id: 'browser', cat: 'Client', name: 'Browser', port: 'viewer · admin', tech: 'SSR HTML · vanilla JS',
+      box: { x: 50, y: 300, w: 210, h: 120 },
+      summary: 'Server-rendered pages (views.ts, admin/views.ts) plus small scripts: gallery.js (lightbox), admin.js (albums, viewers, upload), people.js (name / merge people). Uploads go straight to S3 with a presigned POST; photos are fetched via 302 redirects to presigned GET URLs.',
+      responsibilities: ['Album list, album page, lightbox, search', 'Admin: create/delete album, viewers, upload (3 parallel, ≤ 30 MB)', 'Upload directly to S3 (presigned POST, CORS on bucket)', 'Name / merge people on the album page'],
+    },
+    {
+      id: 'cli', cat: 'Local tool', name: 'CLI scripts', port: 'owner\'s machine', tech: 'tsx · .env',
+      box: { x: 50, y: 700, w: 210, h: 110 },
+      summary: 'Bulk tools run on the owner\'s machine (or `railway run`): import a local folder, backfill thumbnails, backfill the AI index. They talk to S3 and the AI services directly — no Cloudflare, no server.',
+      responsibilities: ['scripts/import.ts — render view + thumb locally, upload original straight to GLACIER_IR (If-None-Match: *)', 'scripts/ai-index.ts — caption/embed/faces for photos missing from the index', 'scripts/backfill.ts — pre-generate thumbnails'],
+      notes: 'Import ≈ 6 h for 50 GB at 20 Mbps upload. Re-runs are safe (never overwrites an original).',
+    },
+    {
+      id: 'cfaccess', cat: 'Edge · Cloudflare', name: 'Cloudflare Access', port: 'photos.&lt;domain&gt;', tech: 'Proxied DNS · Zero Trust',
+      box: { x: 325, y: 190, w: 200, h: 115 },
+      summary: 'Every request goes through the Cloudflare proxy. Access forces a Google login, then forwards the request with a signed JWT (Cf-Access-Jwt-Assertion header / CF_Authorization cookie). A cache rule bypasses caching for the whole host.',
+      responsibilities: ['Google login (Access application, Self-hosted)', 'Adds signed JWT to every proxied request', 'Cache Rule: Bypass cache for the host', 'SSL mode Full (Railway is HTTPS only)'],
+      notes: 'The *.up.railway.app domain should be removed: without a valid JWT it returns 403 anyway.',
+    },
+    {
+      id: 'google', cat: 'External IdP', name: 'Google', port: 'OIDC', tech: 'Identity provider',
+      box: { x: 325, y: 390, w: 200, h: 90 },
+      summary: 'Login method configured in Cloudflare Zero Trust. The app never talks to Google directly.',
+      responsibilities: ['User authentication for Cloudflare Access'],
+    },
+    {
+      id: 'auth', cat: 'Hono middleware', name: 'authMiddleware', port: ':PORT (3000)', tech: 'jose · remote JWKS',
+      box: { x: 590, y: 190, w: 180, h: 100 },
+      summary: 'Verifies the Cloudflare Access JWT against https://<team>/cdn-cgi/access/certs (issuer + AUD) and puts the lower-cased email on the request. Also sets Cache-Control: private, no-store on everything that did not opt into caching.',
+      responsibilities: ['jwtVerify(token, JWKS, { issuer, audience })', 'c.set("email") — no token / bad token → 403', 'DEV_USER_EMAIL bypass (refused with NODE_ENV=production)', '/healthz and /static/* are served before auth'],
+      notes: 'src/auth.ts · src/app.ts',
+    },
+    {
+      id: 'routes', cat: 'Hono routes', name: 'Viewer routes', port: '/ · /a · /search', tech: 'app.ts · people-routes.ts',
+      box: { x: 840, y: 190, w: 190, h: 100 },
+      summary: 'All viewer endpoints. Each album/photo route goes through one guard(): album name valid → album exists → canView(policy) → file is in the album listing. Photos are served as 302 redirects to presigned S3 URLs; thumbnails are streamed.',
+      responsibilities: ['GET / · /a/:album(?person=) · /search?q=', 'GET /thumb · /cover (WebP, private 7-day cache)', 'GET /view · /photo → 302 presigned _views/ (or original)', 'GET /download → 302 presigned original (600 s)', 'GET /face/:faceId · POST /api/albums/:album/people/:personId/name'],
+      notes: 'src/app.ts · src/faces/people-routes.ts',
+    },
+    {
+      id: 'searcher', cat: 'Domain service', name: 'Searcher', port: 'semantic search', tech: 'cosine over AiIndex',
+      box: { x: 1090, y: 190, w: 170, h: 100 },
+      summary: 'Embeds the query (Voyage, input_type=query) and ranks only the candidate photos the user may see by cosine similarity against the embeddings stored in _ai/index.json.',
+      responsibilities: ['search(query, candidates, limit = 60)', 'Never ranks outside the granted candidates', 'Names in the query are resolved first via FaceStore (routes)'],
+      notes: 'src/ai/searcher.ts · src/ai/index-store.ts',
+    },
+    {
+      id: 'admin', cat: 'Hono routes', name: 'Admin routes', port: '/admin/*', tech: 'admin/routes.ts',
+      box: { x: 590, y: 360, w: 180, h: 100 },
+      summary: 'Admin UI + JSON API. requireAdmin, requireSameOrigin (PUBLIC_ORIGIN, CSRF) and X-Frame-Options: DENY on everything; writes that touch access.yaml are blocked while the file is invalid (writeGate).',
+      responsibilities: ['POST /api/albums · DELETE /api/albums/:album', 'POST|DELETE …/viewers — grant / revoke', 'POST …/uploads → presigned POST per file', 'POST …/process · …/analyze · …/refresh', 'DELETE …/photos/:file (original + thumb + view + index + faces)'],
+      notes: 'src/admin/routes.ts',
+    },
+    {
+      id: 'policy', cat: 'Domain service', name: 'Access policy', port: 'access.yaml', tech: 'PolicyStore · PolicyEditor',
+      box: { x: 590, y: 530, w: 180, h: 100 },
+      summary: 'Reads _config/access.yaml (memoised 60 s). Edits are read-modify-write with optimistic concurrency: PutObject If-Match <etag> (or If-None-Match * when the file does not exist yet).',
+      responsibilities: ['get() — cached policy, null → ADMIN_EMAILS only', 'allowedAlbums / canView / isAdmin / canEditPeople', 'readForWrite() — uncached + ETag; unknown keys → invalid', 'update(mutate) → putConditional → invalidate'],
+      notes: 'src/access.ts · src/policy-editor.ts. Rewriting the file drops YAML comments.',
+    },
+    {
+      id: 'analyzer', cat: 'Background queue', name: 'Analyzer', port: 'pLimit(2)', tech: 'caption + embed + faces',
+      box: { x: 1090, y: 360, w: 170, h: 100 },
+      summary: 'Fire-and-forget queue, deduped per photo. For each photo it runs only the missing steps: caption (Claude) → embed (Voyage) → upsert into AiIndex, and faces (Rekognition). Flushes the index and face store when the queue drains.',
+      responsibilities: ['enqueue(album, files) — from Processor hook or "Analyze now"', 'analyzeStored: JPG → ensureView → read _views/ (never the Glacier original)', 'captionStep / faceStep; permanent errors → markFailed', 'flush _ai/index.json + _ai/faces.json on drain'],
+      notes: 'src/ai/analyzer.ts',
+    },
+    {
+      id: 'processor', cat: 'Background queue', name: 'Processor', port: 'pLimit(2) shared', tech: 'Thumbnailer · sharp',
+      box: { x: 840, y: 360, w: 190, h: 100 },
+      summary: 'Generates renditions from one download of the original: 480 px WebP thumb + 2560 px JPEG view, then archives the JPG original in place to GLACIER_IR. Thumbnailer creates thumbs on demand for the viewer routes. Calls onProcessed → Analyzer.',
+      responsibilities: ['ensureView(album, file) — deduped, HEAD-cached', 'processPhoto → thumb + view → archiveInPlace (CopyObject, StorageClass GLACIER_IR)', 'pending(album) — JPGs still STANDARD or missing a view', 'Thumbnailer.getOrCreate — on-demand thumbs'],
+      notes: 'src/processor.ts · src/thumbs.ts · src/renditions.ts',
+    },
+    {
+      id: 'faces', cat: 'Domain service', name: 'Faces', port: 'pLimit(1)', tech: 'FaceRecognizer · FaceStore',
+      box: { x: 1090, y: 530, w: 170, h: 100 },
+      summary: 'Indexes faces with Rekognition, assigns each face to a person (SearchFaces ≥ 90 % against other photos, never two faces of one photo to the same person), saves 160 px crops and records the photo in FaceStore (_ai/faces.json). Names are album-scoped; merges are logged.',
+      responsibilities: ['recognize(album, file, image) — one Rekognition call at a time', 'peopleInAlbum / photosWithAll / namesIn', 'setName · merge (refused if the two share a photo)', 'clearFacesOf on photo / album delete'],
+      notes: 'src/faces/*.ts — attached after background setup (createFaces).',
+    },
+    {
+      id: 's3orig', cat: 'S3 objects', name: 'Originals', port: '&lt;album&gt;/&lt;file&gt;', tech: 'GLACIER_IR',
+      box: { x: 590, y: 715, w: 180, h: 95 },
+      summary: 'Album = first-level folder (names starting with _ or . are ignored). Originals land STANDARD on web upload and are archived to GLACIER_IR after processing; the CLI uploads straight to GLACIER_IR.',
+      responsibilities: ['.jpg .jpeg .png .webp .gif', 'Read only to render / on download (retrieval fee)', '90-day minimum storage for GLACIER_IR'],
+    },
+    {
+      id: 's3rend', cat: 'S3 objects', name: 'Renditions', port: '_thumbs · _views · _faces', tech: 'STANDARD',
+      box: { x: 1090, y: 715, w: 170, h: 95 },
+      summary: 'Generated by the app: thumbnails (480 px WebP), viewing copies (2560 px JPEG) and face crops (160 px JPEG).',
+      responsibilities: ['_thumbs/<album>/<file>.webp', '_views/<album>/<file>', '_faces/<faceId>.jpg'],
+    },
+    {
+      id: 's3meta', cat: 'S3 objects', name: 'Config & indexes', port: '_config/ · _ai/', tech: 'YAML · JSON · ETag',
+      box: { x: 840, y: 715, w: 190, h: 95 },
+      summary: 'Small documents the app treats as its database. All writes are conditional (If-Match / If-None-Match) and retried on conflict, so the server and CLI can write concurrently.',
+      responsibilities: ['_config/access.yaml — permissions', '_ai/index.json — caption, tags, embedding per photo', '_ai/faces.json — faces, persons, names, merge log'],
+    },
+    {
+      id: 'voyage', cat: 'External AI', name: 'Voyage AI', port: 'POST /v1/embeddings', tech: 'voyage-4',
+      box: { x: 1325, y: 190, w: 230, h: 100 },
+      summary: 'Turns captions (input_type=document) and search queries (input_type=query) into embeddings. Only text is sent.',
+      responsibilities: ['Embed caption + tags at index time', 'Embed the query at search time', 'Retry with backoff on 429 (Retry-After)'],
+      notes: 'Needs a payment method on the account, otherwise 3 req/min.',
+    },
+    {
+      id: 'anthropic', cat: 'External AI', name: 'Anthropic Claude', port: 'messages.parse', tech: 'claude-haiku-5-5',
+      box: { x: 1325, y: 360, w: 230, h: 100 },
+      summary: 'Writes a Vietnamese caption (1–2 sentences) and 5–12 tags for each photo from a 1024 px copy, as structured output (zod schema). Refusal / empty output → the caption step is marked failed.',
+      responsibilities: ['Structured output { caption, tags[] }', 'effort: low · model from AI_CAPTION_MODEL', 'Never sees the original, only 1024 px'],
+      notes: '≈ 0.85 USD per 3000 photos.',
+    },
+    {
+      id: 'rekognition', cat: 'External AI', name: 'Amazon Rekognition', port: 'collection gallery-faces', tech: 'IndexFaces · SearchFaces',
+      box: { x: 1325, y: 530, w: 230, h: 100 },
+      summary: 'Holds face vectors in a collection created on first start. IndexFaces (max 20 faces, QualityFilter AUTO) then SearchFaces per new face to find the same person in other photos.',
+      responsibilities: ['CreateCollection (on boot)', 'IndexFaces · SearchFaces (threshold 90)', 'DeleteFaces on photo / album delete'],
+      notes: '≈ 0.001 USD per call, ≈ 7–8 USD per 3000 photos.',
+    },
+  ],
+  edges: [
+    { from: 'browser',   to: 'cfaccess',    label: 'HTTPS',                fs: 'right',  ts: 'left' },
+    { from: 'cfaccess',  to: 'google',      label: 'OIDC login',           fs: 'bottom', ts: 'top' },
+    { from: 'cfaccess',  to: 'auth',        label: 'proxy + JWT',          fs: 'right',  ts: 'left' },
+    { from: 'auth',      to: 'routes',      label: 'email',                fs: 'right',  ts: 'left' },
+    { from: 'auth',      to: 'admin',       label: '/admin/*',             fs: 'bottom', ts: 'top' },
+    { from: 'routes',    to: 'searcher',    label: '/search',              fs: 'right',  ts: 'left' },
+    { from: 'routes',    to: 'processor',   label: 'thumb · view',         fs: 'bottom', ts: 'top' },
+    { from: 'routes',    to: 'policy',      label: 'canView',              fs: 'left',   ts: 'right' },
+    { from: 'admin',     to: 'policy',      label: 'grant / revoke',       fs: 'bottom', ts: 'top' },
+    { from: 'admin',     to: 'processor',   label: 'enqueue',              fs: 'right',  ts: 'left' },
+    { from: 'processor', to: 'analyzer',    label: 'onProcessed',          fs: 'right',  ts: 'left' },
+    { from: 'analyzer',  to: 'faces',       label: 'recognize',            fs: 'bottom', ts: 'top' },
+    { from: 'searcher',  to: 'voyage',      label: 'embed query',          fs: 'right',  ts: 'left' },
+    { from: 'analyzer',  to: 'voyage',      label: 'embed doc',            fs: 'right',  ts: 'left' },
+    { from: 'analyzer',  to: 'anthropic',   label: 'caption',              fs: 'right',  ts: 'left' },
+    { from: 'faces',     to: 'rekognition', label: 'Index / SearchFaces',  fs: 'right',  ts: 'left' },
+    { from: 'processor', to: 's3orig',      label: 'GET · archive',        fs: 'bottom', ts: 'right' },
+    { from: 'processor', to: 's3rend',      label: 'PUT thumb · view',     fs: 'bottom', ts: 'left' },
+    { from: 'policy',    to: 's3meta',      label: 'access.yaml',          fs: 'bottom', ts: 'top' },
+    { from: 'faces',     to: 's3meta',      label: 'index · faces.json',   fs: 'bottom', ts: 'top' },
+    { from: 'browser',   to: 's3orig',      label: 'presigned GET / POST', fs: 'bottom', ts: 'left' },
+    { from: 'cli',       to: 's3orig',      label: 'PUT GLACIER_IR',       fs: 'right',  ts: 'left' },
+  ],
+};
+
+/* ---------- Flow 1: sign in & browse an album ---------- */
+const BROWSE_FLOW = {
+  summary: 'A viewer opens the site. Cloudflare Access makes them log in with Google and forwards a signed JWT; the app verifies it, reads access.yaml to list only the albums granted to that email, streams thumbnails (generated on first view) and opens photos through 302 redirects to short-lived presigned S3 URLs — the 2560 px view in the lightbox, the GLACIER_IR original only on download.',
+  phaseFlows: {
+    'Sign in (Cloudflare Access)': ['signin'],
+    'List albums':                 ['browse'],
+    'Thumbnails':                  ['browse'],
+    'Lightbox & download':         ['view'],
+  },
+  steps: [
+    { phase: 'Sign in (Cloudflare Access)', from: 'browser', to: 'cfaccess', label: 'GET https://photos…/', act: 'No Access session yet → Cloudflare starts the login.', fs: 'right', ts: 'left',
+      det: { kind: 'Cloudflare', svc: 'Cloudflare Access (Self-hosted app)', api: 'GET / → 302 to Access login' } },
+    { phase: 'Sign in (Cloudflare Access)', from: 'cfaccess', to: 'google', label: 'OIDC login', act: 'User signs in with Google; Access sets the CF_Authorization cookie.', fs: 'bottom', ts: 'top',
+      det: { kind: 'External', svc: 'Google (IdP of Cloudflare Zero Trust)', api: 'OIDC authorize → callback' } },
+    { phase: 'Sign in (Cloudflare Access)', from: 'cfaccess', to: 'auth', label: 'proxy + Cf-Access-Jwt-Assertion', act: 'Request reaches Railway with the signed JWT; the app verifies issuer + AUD against the team JWKS and extracts the email.', fs: 'right', ts: 'left',
+      det: { kind: 'Hono', api: 'Cf-Access-Jwt-Assertion header (or CF_Authorization cookie)', fn: 'authMiddleware → createVerifier → jwtVerify', src: 'src/auth.ts:15', note: 'JWKS: https://<CF_TEAM_DOMAIN>/cdn-cgi/access/certs · failure → 403' } },
+    { phase: 'List albums', from: 'auth', to: 'routes', label: 'GET /', act: 'Album list for this email.', fs: 'right', ts: 'left',
+      det: { kind: 'Hono', api: 'GET /', fn: 'allowedAlbums(policy, email, storage.listAlbums())', src: 'src/app.ts:90' } },
+    { phase: 'List albums', from: 'routes', to: 'policy', label: 'policies.get()', act: 'Policy is memoised for 60 s; missing / invalid file → only ADMIN_EMAILS.', fs: 'left', ts: 'right',
+      det: { kind: 'Domain', fn: 'PolicyStore.get (memo 60 s) → parsePolicy', src: 'src/access.ts:155' } },
+    { phase: 'List albums', from: 'policy', to: 's3meta', label: 'GET _config/access.yaml', act: 'Reads the permissions file (with its ETag).', fs: 'bottom', ts: 'top',
+      det: { kind: 'S3', api: 'GetObject _config/access.yaml', fn: 'Storage.readTextWithEtag', src: 'src/storage.ts:215' } },
+    { phase: 'Thumbnails', from: 'routes', to: 'processor', label: 'GET /thumb/:album/:file', act: 'guard() checks album + grant + file; the Thumbnailer returns the stored thumb or generates it (deduped, shared pLimit).', fs: 'bottom', ts: 'top',
+      det: { kind: 'Hono', api: 'GET /thumb/:album/:file · /cover/:album', fn: 'guard → Thumbnailer.getOrCreate', src: 'src/app.ts:203 · src/thumbs.ts:34', note: 'Response: image/webp, Cache-Control: private, max-age=604800' } },
+    { phase: 'Thumbnails', from: 'processor', to: 's3rend', label: 'GET / PUT _thumbs/', act: 'Hit → stream it. Miss → read the original, sharp → 480 px WebP, PUT it back.', fs: 'bottom', ts: 'left',
+      det: { kind: 'S3', api: 'GetObject _thumbs/<album>/<file>.webp · (miss) GetObject original + PutObject thumb', fn: 'Thumbnailer.generate → makeThumb', src: 'src/thumbs.ts:55' } },
+    { phase: 'Lightbox & download', from: 'routes', to: 'processor', label: 'GET /view/:album/:file', act: 'JPG → ensureView (HEAD _views/, generate 2560 px if missing); non-JPG falls back to the original.', fs: 'bottom', ts: 'top', bow: 40,
+      det: { kind: 'Hono', api: 'GET /view/:album/:file (alias /photo)', fn: 'sendView → Processor.ensureView', src: 'src/app.ts:211 · src/processor.ts:34' } },
+    { phase: 'Lightbox & download', from: 'browser', to: 's3rend', label: '302 → presigned GET _views/', act: 'The browser loads the 2560 px copy straight from S3 — no bytes through the server.', fs: 'bottom', ts: 'bottom',
+      det: { kind: 'S3', api: 'GET presigned URL _views/<album>/<file>', fn: 'Storage.presignGet(viewKey)', src: 'src/app.ts:223' } },
+    { phase: 'Lightbox & download', from: 'browser', to: 's3orig', label: '302 → presigned GET original', act: 'Download: presigned URL (600 s, filename) to the GLACIER_IR original — the only path that pays retrieval.', fs: 'bottom', ts: 'left',
+      det: { kind: 'S3', api: 'GET /download/:album/:file → 302 presigned original', fn: 'Storage.presignGet(originalKey, 600, file)', src: 'src/app.ts:229' } },
+  ],
+};
+
+/* ---------- Flow 2: admin upload → renditions → archive ---------- */
+const UPLOAD_FLOW = {
+  summary: 'An admin drops photos on the album page. The server only validates and signs: each accepted file gets a presigned POST (≤ 30 MB, exact Content-Type, 600 s) and the browser uploads straight to S3, 3 at a time. The browser then asks the server to process them; the Processor renders thumb + view from one download, archives the original to GLACIER_IR and hands the photo to the Analyzer.',
+  phaseFlows: {
+    'Request upload slots':     ['upload'],
+    'Upload direct to S3':      ['upload'],
+    'Process renditions':       ['process'],
+    'Hand-off to AI':           ['process'],
+  },
+  steps: [
+    { phase: 'Request upload slots', from: 'browser', to: 'cfaccess', label: 'POST /admin/api/albums/:album/uploads', act: 'admin.js sends the file list { name, size, type } in batches.', fs: 'right', ts: 'left',
+      det: { kind: 'Client', api: 'POST /admin/api/albums/:album/uploads', src: 'public/admin.js:297 (presignBatch)' } },
+    { phase: 'Request upload slots', from: 'cfaccess', to: 'auth', label: 'proxy + JWT', act: 'Same Access + JWT check as every request.', fs: 'right', ts: 'left',
+      det: { kind: 'Hono', fn: 'authMiddleware', src: 'src/auth.ts:26' } },
+    { phase: 'Request upload slots', from: 'auth', to: 'admin', label: 'requireAdmin · sameOrigin · writeGate', act: 'Must be admin, Origin must equal PUBLIC_ORIGIN, access.yaml must be valid.', fs: 'bottom', ts: 'top',
+      det: { kind: 'Hono', fn: 'requireAdmin → requireSameOrigin → writeGate', src: 'src/admin/routes.ts:70 · src/same-origin.ts' } },
+    { phase: 'Request upload slots', from: 'admin', to: 's3orig', label: 'list + presign POST', act: 'Rejects bad names, non-images, > 30 MB and names already taken (never overwrites); signs one presigned POST per accepted file and clears stale thumb/view/index/faces of the same name.', fs: 'left', ts: 'left', bow: 30,
+      det: { kind: 'S3', api: 'ListObjectsV2 (listImagesFresh) · createPresignedPost (signed locally)', fn: 'POST …/uploads → Storage.presignUpload', src: 'src/admin/routes.ts:276 · src/storage.ts:301', note: 'Conditions: content-length-range 1..31457280, eq $Content-Type · Expires 600 s' } },
+    { phase: 'Upload direct to S3', from: 'browser', to: 's3orig', label: 'POST presigned form', act: 'XHR multipart POST straight to the bucket (progress bar, retry per file, 3 in parallel). Bucket CORS allows POST from PUBLIC_ORIGIN.', fs: 'bottom', ts: 'left',
+      det: { kind: 'S3', api: 'POST https://<bucket>.s3…/ (presigned fields + file)', src: 'public/admin.js:265', note: 'Original lands in STANDARD.' } },
+    { phase: 'Process renditions', from: 'browser', to: 'cfaccess', label: 'POST …/process { files }', act: 'After uploads finish, admin.js queues processing (fire-and-forget, chunks).', fs: 'right', ts: 'left', bow: 30,
+      det: { kind: 'Client', api: 'POST /admin/api/albums/:album/process { files }', src: 'public/admin.js:235' } },
+    { phase: 'Process renditions', from: 'admin', to: 'processor', label: 'processor.enqueue → 202', act: 'Files must exist in the album; queued work is deduped per photo. Also the "Process now" button (no body → pending()).', fs: 'right', ts: 'left',
+      det: { kind: 'Hono', api: 'POST …/process → 202 { queued }', fn: 'Processor.enqueue → processPhoto', src: 'src/admin/routes.ts:333 · src/processor.ts:179' } },
+    { phase: 'Process renditions', from: 'processor', to: 's3orig', label: 'list class + GET original', act: 'One download of the original (inside pLimit(2)); skips undecodable files and leaves them in STANDARD.', fs: 'bottom', ts: 'right',
+      det: { kind: 'S3', api: 'ListObjectsV2 (storage class) · GetObject <album>/<file>', fn: 'Processor.process', src: 'src/processor.ts:129' } },
+    { phase: 'Process renditions', from: 'processor', to: 's3rend', label: 'PUT thumb + view', act: 'sharp: 480 px WebP thumbnail + 2560 px sRGB JPEG view (EXIF-rotated, metadata stripped).', fs: 'bottom', ts: 'left',
+      det: { kind: 'S3', api: 'PutObject _thumbs/<album>/<file>.webp · _views/<album>/<file>', fn: 'makeThumb · makeView', src: 'src/renditions.ts:3' } },
+    { phase: 'Process renditions', from: 'processor', to: 's3orig', label: 'archive → GLACIER_IR', act: 'Only a JPG that is still STANDARD, and only after both renditions exist.', fs: 'bottom', ts: 'right', bow: 40,
+      det: { kind: 'S3', api: 'CopyObject in place, StorageClass=GLACIER_IR, MetadataDirective=COPY', fn: 'Storage.archiveInPlace', src: 'src/storage.ts:173' } },
+    { phase: 'Hand-off to AI', from: 'processor', to: 'analyzer', label: 'onProcessed → enqueue', act: 'When AI is on, the photo joins the Analyzer queue (see "AI analysis").', fs: 'right', ts: 'left',
+      det: { kind: 'Background', fn: 'notifyProcessed → analyzer.enqueue(album, [file])', src: 'src/server.ts:39 · src/processor.ts:120' } },
+  ],
+};
+
+/* ---------- Flow 3: AI analysis (caption + embedding + faces) ---------- */
+const ANALYZE_FLOW = {
+  summary: 'The Analyzer runs only the steps a photo is missing. Caption step: the 2560 px view is shrunk to 1024 px, Claude returns a Vietnamese caption + tags, Voyage embeds them, and the entry is upserted into _ai/index.json. Face step: a 1920 px copy goes to Rekognition (IndexFaces + SearchFaces), faces are assigned to persons, crops saved, and the photo recorded in _ai/faces.json. Both docs are flushed with ETag-conditional writes when the queue drains.',
+  phaseFlows: {
+    'Load image':        ['caption', 'faces'],
+    'Caption & embed':   ['caption'],
+    'Faces':             ['faces'],
+  },
+  steps: [
+    { phase: 'Load image', from: 'analyzer', to: 'processor', label: 'ensureView', act: 'JPG: make sure the 2560 px view exists — the Glacier original is never read for AI.', fs: 'left', ts: 'right', bow: 24,
+      det: { kind: 'Background', fn: 'Analyzer.analyzeStored → Processor.ensureView', src: 'src/ai/analyzer.ts:89' } },
+    { phase: 'Load image', from: 'processor', to: 's3rend', label: 'GET _views/', act: 'Read the view (non-JPG: the original).', fs: 'bottom', ts: 'left',
+      det: { kind: 'S3', api: 'GetObject _views/<album>/<file>', fn: 'storage.getBuffer(viewKey)', src: 'src/ai/analyzer.ts:100' } },
+    { phase: 'Caption & embed', from: 'analyzer', to: 'anthropic', label: 'caption 1024 px', act: 'Structured output { caption, tags } in Vietnamese; refusal or empty → markFailed.', fs: 'right', ts: 'left',
+      det: { kind: 'External', svc: 'Anthropic Messages API', api: 'messages.parse — model claude-haiku-5-5, effort low, zod schema', fn: 'Captioner.caption (call site)', src: 'src/ai/captioner.ts:29' } },
+    { phase: 'Caption & embed', from: 'analyzer', to: 'voyage', label: 'embed caption + tags', act: 'Text "caption\\ntags" → one vector (input_type=document).', fs: 'right', ts: 'left',
+      det: { kind: 'External', svc: 'Voyage AI', api: 'POST https://api.voyageai.com/v1/embeddings — voyage-4, document', fn: 'Embedder.embed (call site)', src: 'src/ai/embedder.ts:32' } },
+    { phase: 'Caption & embed', from: 'analyzer', to: 's3meta', label: 'flush _ai/index.json', act: 'index.upsert in memory; on queue drain the doc is merged and written with If-Match (retry on conflict).', fs: 'left', ts: 'top', bow: 30,
+      det: { kind: 'S3', api: 'PutObject _ai/index.json (If-Match <etag> | If-None-Match *)', fn: 'AiIndex.upsert → ConditionalJsonDoc.write', src: 'src/ai/json-doc.ts:127' } },
+    { phase: 'Faces', from: 'analyzer', to: 'faces', label: 'recognize 1920 px', act: 'Only when FACES_ENABLED and setup succeeded; permanent Rekognition errors → face step failed.', fs: 'bottom', ts: 'top',
+      det: { kind: 'Background', fn: 'Analyzer.faceStep → FaceRecognizer.recognize', src: 'src/ai/analyzer.ts:202 · src/faces/recognizer.ts:86' } },
+    { phase: 'Faces', from: 'faces', to: 'rekognition', label: 'IndexFaces + SearchFaces', act: 'Index up to 20 faces; for each, find the most similar face (≥ 90 %) from another photo → reuse its person, else a new person.', fs: 'right', ts: 'left',
+      det: { kind: 'External', svc: 'Amazon Rekognition', api: 'IndexFaces (MaxFaces 20, QualityFilter AUTO) · SearchFaces (threshold 90, max 10)', fn: 'recognizeNow · matchPerson (call site)', src: 'src/faces/recognizer.ts:137' } },
+    { phase: 'Faces', from: 'faces', to: 's3rend', label: 'PUT _faces/<id>.jpg', act: '160 px padded crop per face.', fs: 'bottom', ts: 'top', bow: 30,
+      det: { kind: 'S3', api: 'PutObject _faces/<faceId>.jpg', fn: 'cropFace', src: 'src/faces/recognizer.ts:27' } },
+    { phase: 'Faces', from: 'faces', to: 's3meta', label: 'flush _ai/faces.json', act: 'store.recordPhoto, then a conditional write when the queue drains.', fs: 'bottom', ts: 'top',
+      det: { kind: 'S3', api: 'PutObject _ai/faces.json (If-Match)', fn: 'FaceStore.recordPhoto → flush', src: 'src/faces/face-store.ts' } },
+  ],
+};
+
+/* ---------- Flow 4: search ---------- */
+const SEARCH_FLOW = {
+  summary: 'Search is scoped to what the user may see. The candidate set = every photo of every granted album. Person names in the query are matched first (album-scoped names in FaceStore); the rest of the query is embedded by Voyage and ranked by cosine similarity against the stored embeddings. Errors render a friendly message instead of a 500.',
+  steps: [
+    { phase: 'Scope', from: 'browser', to: 'cfaccess', label: 'GET /search?q=…', act: 'Search box on the album list.', fs: 'right', ts: 'left',
+      det: { kind: 'Client', api: 'GET /search?q=' } },
+    { phase: 'Scope', from: 'cfaccess', to: 'auth', label: 'proxy + JWT', act: 'Email from the verified JWT.', fs: 'right', ts: 'left',
+      det: { kind: 'Hono', fn: 'authMiddleware', src: 'src/auth.ts:26' } },
+    { phase: 'Scope', from: 'auth', to: 'routes', label: 'GET /search', act: '404 when AI is off; empty query → redirect /.', fs: 'right', ts: 'left',
+      det: { kind: 'Hono', api: 'GET /search', src: 'src/app.ts:122' } },
+    { phase: 'Scope', from: 'routes', to: 'policy', label: 'allowedAlbums → candidates', act: 'Candidates = "album/file" of every photo in every granted album.', fs: 'left', ts: 'right',
+      det: { kind: 'Domain', fn: 'allowedAlbums + storage.listImages per album', src: 'src/app.ts:135' } },
+    { phase: 'Names', from: 'routes', to: 'faces', label: 'resolveNames', act: 'findNames(query, namesIn(albums)) → photos holding every named person (photosWithAll). Accent-insensitive only for unaccented queries.', fs: 'right', ts: 'left',
+      det: { kind: 'Domain', fn: 'resolveNames → findNames · FaceStore.namesIn · photosWithAll', src: 'src/app.ts:102 · src/faces/names.ts' } },
+    { phase: 'Rank', from: 'routes', to: 'searcher', label: 'search(rest, candidates)', act: 'Name-only query → no embedding call; otherwise rank the (name-filtered) candidates.', fs: 'right', ts: 'left',
+      det: { kind: 'Domain', fn: 'Searcher.search(query, candidates, 60)', src: 'src/ai/searcher.ts:10' } },
+    { phase: 'Rank', from: 'searcher', to: 'voyage', label: 'embed query', act: 'input_type=query.', fs: 'right', ts: 'left',
+      det: { kind: 'External', svc: 'Voyage AI', api: 'POST /v1/embeddings — voyage-4, query', fn: 'Embedder.embed (call site)', src: 'src/ai/embedder.ts:32' } },
+    { phase: 'Rank', from: 'searcher', to: 's3meta', label: 'index entries', act: 'AiIndex loads _ai/index.json once, then re-checks the ETag at most every 60 s; cosine vs each candidate.', fs: 'left', ts: 'top',
+      det: { kind: 'S3', api: 'GetObject _ai/index.json (ETag re-check ≤ 60 s)', fn: 'AiIndex.entries → cosine', src: 'src/ai/index-store.ts:165' } },
+  ],
+};
+
+/* ---------- Flow 5: grant a viewer (access.yaml CAS) ---------- */
+const GRANT_FLOW = {
+  summary: 'Permissions live in one YAML file on S3, edited with optimistic concurrency: read with ETag → mutate → PutObject If-Match. A concurrent edit returns a conflict instead of silently overwriting. Takes effect immediately on this server (cache invalidated), ≤ 60 s elsewhere.',
+  steps: [
+    { phase: 'Request', from: 'browser', to: 'cfaccess', label: 'POST …/viewers { email }', act: 'Admin adds an email on the album page.', fs: 'right', ts: 'left',
+      det: { kind: 'Client', api: 'POST /admin/api/albums/:album/viewers { email }' } },
+    { phase: 'Request', from: 'cfaccess', to: 'auth', label: 'proxy + JWT', act: '', fs: 'right', ts: 'left',
+      det: { kind: 'Hono', fn: 'authMiddleware', src: 'src/auth.ts:26' } },
+    { phase: 'Request', from: 'auth', to: 'admin', label: 'admin + sameOrigin + writeGate', act: 'Email is validated and lower-cased.', fs: 'bottom', ts: 'top',
+      det: { kind: 'Hono', api: 'POST /admin/api/albums/:album/viewers', src: 'src/admin/routes.ts:200' } },
+    { phase: 'Write', from: 'admin', to: 'policy', label: 'editor.update(grantViewer)', act: 'Read uncached + ETag; unknown top-level keys → refuse (invalid).', fs: 'bottom', ts: 'top',
+      det: { kind: 'Domain', fn: 'PolicyEditor.update → PolicyStore.readForWrite → grantViewer', src: 'src/policy-editor.ts:14 · src/access.ts:171' } },
+    { phase: 'Write', from: 'policy', to: 's3meta', label: 'PUT If-Match <etag>', act: 'Serialized YAML (comments are lost, entries sorted). 412 → "conflict" to the UI; ok → invalidate cache.', fs: 'bottom', ts: 'top',
+      det: { kind: 'S3', api: 'GetObject + PutObject _config/access.yaml (If-Match | If-None-Match *)', fn: 'Storage.putConditional', src: 'src/storage.ts:242' } },
+  ],
+};
+
+/* ---------- Flow 6: bulk import from the CLI ---------- */
+const IMPORT_FLOW = {
+  summary: 'For tens of GB: scripts/import.ts renders the view and thumbnail on the owner\'s machine and uploads the original straight to GLACIER_IR, so the server never decodes or re-reads these photos. Re-runs are safe; with AI keys in .env each photo is also analyzed from the local file.',
+  steps: [
+    { phase: 'Upload', from: 'cli', to: 's3orig', label: 'list + PUT GLACIER_IR', act: 'Lists originals/views/thumbs once; renders first (corrupt file → fails before upload), then uploads with If-None-Match: * (never overwrites). Same name + size already in STANDARD → archived in place.', fs: 'right', ts: 'left',
+      det: { kind: 'S3', api: 'Upload (multipart 8 MB × 4) StorageClass=GLACIER_IR, IfNoneMatch=*', fn: 'importFolder → importOne → Storage.uploadFile', src: 'src/importer.ts:118 · src/storage.ts:186' } },
+    { phase: 'Upload', from: 'cli', to: 's3rend', label: 'PUT view + thumb', act: 'Renditions rendered locally with the same sharp settings as the server.', fs: 'bottom', ts: 'bottom',
+      det: { kind: 'S3', api: 'PutObject _views/… · _thumbs/…', fn: 'makeView · makeThumb', src: 'src/importer.ts:159' } },
+    { phase: 'Analyze (optional)', from: 'cli', to: 'anthropic', label: 'caption · embed · faces (local)', act: 'Analyzer.analyzeBuffer on the local file; failures are listed but never fail the import.', fs: 'bottom', ts: 'bottom', bow: -40,
+      det: { kind: 'External', svc: 'Anthropic · Voyage · Rekognition', api: 'same calls as "AI analysis"', fn: 'analyzer.analyzeBuffer', src: 'scripts/import.ts:50' } },
+    { phase: 'Analyze (optional)', from: 'cli', to: 's3meta', label: 'flush index + faces', act: 'Periodic conditional writes of _ai/index.json and _ai/faces.json — safe alongside the running server.', fs: 'bottom', ts: 'bottom', bow: 20,
+      det: { kind: 'S3', api: 'PutObject _ai/*.json (If-Match)', fn: 'flushIndex', src: 'src/importer.ts:185' } },
+  ],
+};
+
+/* ---------- Views (left sidebar) ---------- */
+const VIEWS = [
+  { id: 'overall', name: 'Overall Architecture', type: 'arch', graph: ROOT_GRAPH },
+  { group: 'Flows', items: [
+      { id: 'browse',  name: 'Sign in & browse',  type: 'flow', base: ROOT_GRAPH, flow: BROWSE_FLOW,  subtitle: 'Cloudflare Access → album list → thumbs → lightbox',
+        subflows: [ { key: 'signin', label: 'Sign in' }, { key: 'browse', label: 'Albums & thumbs' }, { key: 'view', label: 'Lightbox & download' } ] },
+      { id: 'upload',  name: 'Upload & process',  type: 'flow', base: ROOT_GRAPH, flow: UPLOAD_FLOW,  subtitle: 'Presigned POST → renditions → GLACIER_IR',
+        subflows: [ { key: 'upload', label: 'Upload' }, { key: 'process', label: 'Process' } ] },
+      { id: 'analyze', name: 'AI analysis',       type: 'flow', base: ROOT_GRAPH, flow: ANALYZE_FLOW, subtitle: 'Caption · embedding · faces',
+        subflows: [ { key: 'caption', label: 'Caption & embed' }, { key: 'faces', label: 'Faces' } ] },
+      { id: 'search',  name: 'Search',            type: 'flow', base: ROOT_GRAPH, flow: SEARCH_FLOW,  subtitle: 'Names + semantic ranking, scoped to granted albums' },
+      { id: 'grant',   name: 'Grant a viewer',    type: 'flow', base: ROOT_GRAPH, flow: GRANT_FLOW,   subtitle: 'access.yaml read-modify-write (ETag)' },
+      { id: 'import',  name: 'Bulk import (CLI)', type: 'flow', base: ROOT_GRAPH, flow: IMPORT_FLOW,  subtitle: 'Local render → GLACIER_IR' },
+  ] },
+];
+
+/* ╔══════════════════════════════════════════════════════════════════╗
+   ║  END EDIT — reusable engine below (do not edit to adapt the data)  ║
+   ╚══════════════════════════════════════════════════════════════════╝ */
+
+/* ---------- DOM refs ---------- */
+const stage = document.getElementById('stage');
+const edgesSvg = document.getElementById('edges');
+const panel = document.getElementById('panel');
+const panelHeader = document.getElementById('panelHeader');
+const panelBody = document.getElementById('panelBody');
+
+/* ---------- State ---------- */
+let currentView = null;
+let flowDetail = false;        // "Show call details" toggle in flow views
+let flowSel = new Set();       // selected subflow keys (e.g. submit/approve/reject)
+let currentGraph = ROOT_GRAPH;
+
+// A step is visible when its phase isn't gated by subflows, or one of its
+// subflows is currently selected. Flows without phaseFlows are always visible.
+function stepVisible(flow, s) {
+  const f = flow && flow.phaseFlows && flow.phaseFlows[s.phase];
+  return !f || f.some((k) => flowSel.has(k));
+}
+let activeFlow = null;          // flow def when a flow view is active
+let nodeIndex = {};            // id -> node
+let nodeEls = {};              // id -> element
+let edgeEls = [];              // { el, from, to, step }
+let flowEdgeEls = [];          // edges that belong to the active flow path
+
+/* ---------- Geometry ---------- */
+function anchor(box, side) {
+  switch (side) {
+    case 'top':    return { x: box.x + box.w / 2, y: box.y };
+    case 'bottom': return { x: box.x + box.w / 2, y: box.y + box.h };
+    case 'left':   return { x: box.x,             y: box.y + box.h / 2 };
+    case 'right':  return { x: box.x + box.w,     y: box.y + box.h / 2 };
+  }
+}
+function normal(side) { return { top: [0,-1], bottom: [0,1], left: [-1,0], right: [1,0] }[side]; }
+function autoSides(a, b) {
+  const ac = { x: a.x + a.w/2, y: a.y + a.h/2 }, bc = { x: b.x + b.w/2, y: b.y + b.h/2 };
+  const dx = bc.x - ac.x, dy = bc.y - ac.y;
+  if (Math.abs(dx) >= Math.abs(dy)) return dx >= 0 ? ['right','left'] : ['left','right'];
+  return dy >= 0 ? ['bottom','top'] : ['top','bottom'];
+}
+function bezierPoint(p0, c1, c2, p1, t) {
+  const mt = 1 - t, a = mt*mt*mt, b = 3*mt*mt*t, c = 3*mt*t*t, d = t*t*t;
+  return { x: a*p0.x + b*c1.x + c*c2.x + d*p1.x, y: a*p0.y + b*c1.y + c*c2.y + d*p1.y };
+}
+function circled(n) { return String.fromCodePoint(0x2460 + (n - 1)); } // ①..⑳ (n=1..20)
+
+/* ---------- Render ---------- */
+function clearStage() {
+  [...stage.children].forEach((c) => { if (c !== edgesSvg) c.remove(); });
+  [...edgesSvg.querySelectorAll('.edge')].forEach((e) => e.remove());
+  nodeIndex = {}; nodeEls = {}; edgeEls = []; flowEdgeEls = [];
+}
+
+function posBox(el, box) {
+  el.style.left = box.x + 'px'; el.style.top = box.y + 'px';
+  el.style.width = box.w + 'px'; el.style.height = box.h ? box.h + 'px' : 'auto';
+}
+
+function renderGraph(graph, flow) {
+  currentGraph = graph;
+  activeFlow = flow || null;
+  clearStage();
+  stage.style.width = graph.width + 'px';
+  stage.style.height = graph.height + 'px';
+  edgesSvg.setAttribute('viewBox', `0 0 ${graph.width} ${graph.height}`);
+  edgesSvg.setAttribute('width', graph.width);
+  edgesSvg.setAttribute('height', graph.height);
+
+  graph.nodes.forEach((n) => { nodeIndex[n.id] = n; });
+
+  // participant set for flow mode — only nodes touched by VISIBLE (selected) steps
+  const parts = new Set();
+  if (flow) flow.steps.forEach((s) => { if (stepVisible(flow, s)) { parts.add(s.from); parts.add(s.to); } });
+
+  // Lanes
+  (graph.lanes || []).forEach((lane) => {
+    const el = document.createElement('div'); el.className = 'lane'; posBox(el, lane.box);
+    const lbl = document.createElement('div'); lbl.className = 'lane__label'; lbl.textContent = lane.label;
+    el.appendChild(lbl); stage.appendChild(el);
+  });
+
+  // Edges
+  if (flow) {
+    // base edges as faint ghost context (no labels)
+    (graph.edges || []).forEach((e) => drawEdge(e, { ghost: true }));
+    // flow path edges, numbered + hot — hide arrows whose subflow is unselected
+    flow.steps.forEach((s, i) => {
+      if (!stepVisible(flow, s)) return;
+      const g = drawEdge(s, { hot: true, step: i + 1, bow: s.bow });
+      flowEdgeEls.push({ el: g, step: i + 1 });
+    });
+  } else {
+    (graph.edges || []).forEach((e) => drawEdge(e, {}));
+  }
+
+  // Notes
+  (graph.notes || []).forEach((note) => {
+    const el = document.createElement('div'); el.className = 'note'; posBox(el, note.box);
+    el.innerHTML = `<div class="note__title">${note.title}</div>${note.html}`;
+    if (flow) el.classList.add('is-dim');
+    stage.appendChild(el);
+  });
+
+  // Nodes (highlighted vs dimmed; the numbered edges carry the sequence)
+  graph.nodes.forEach((n) => {
+    drawNode(n, { dim: flow && !parts.has(n.id), flow: flow && parts.has(n.id) });
+  });
+
+  layout();
+}
+
+function drawNode(n, opts) {
+  const el = document.createElement('div');
+  el.className = 'node' + (opts.dim ? ' is-dim' : '') + (opts.flow ? ' is-flow' : '');
+  el.dataset.id = n.id;
+  posBox(el, n.box);
+  const drill = n.detail ? '<div class="node__drill">⤢</div>' : '';
+  const step = opts.step ? `<div class="node__step">${opts.step}</div>` : '';
+  el.innerHTML =
+    step + drill +
+    `<div class="node__cat">${n.cat}</div>` +
+    `<div class="node__head"><span class="node__name">${n.name}</span>` +
+    `${n.port ? `<span class="node__port">${n.port}</span>` : ''}</div>` +
+    `${n.tech ? `<div class="node__tech">${n.tech}</div>` : ''}`;
+  el.addEventListener('click', () => selectNode(n.id));
+  el.addEventListener('mouseenter', () => setHover(n.id));
+  el.addEventListener('mouseleave', () => setHover(null));
+  stage.appendChild(el);
+  nodeEls[n.id] = el;
+}
+
+function drawEdge(def, opts) {
+  const a = nodeIndex[def.from].box, b = nodeIndex[def.to].box;
+  let fs = def.fs, ts = def.ts;
+  if (!fs || !ts) { const s = autoSides(a, b); fs = fs || s[0]; ts = ts || s[1]; }
+  const p0 = anchor(a, fs), p1 = anchor(b, ts);
+  const nf = normal(fs), nt = normal(ts);
+  const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+  const k = Math.max(45, Math.min(155, dist * 0.38));
+  const c1 = { x: p0.x + nf[0]*k, y: p0.y + nf[1]*k };
+  const c2 = { x: p1.x + nt[0]*k, y: p1.y + nt[1]*k };
+  if (opts.bow) { // perpendicular offset to separate overlapping edges
+    const dx = p1.x - p0.x, dy = p1.y - p0.y, len = Math.hypot(dx, dy) || 1;
+    const px = -dy/len, py = dx/len;
+    c1.x += px*opts.bow; c1.y += py*opts.bow; c2.x += px*opts.bow; c2.y += py*opts.bow;
+  }
+  const d = `M ${p0.x} ${p0.y} C ${c1.x} ${c1.y} ${c2.x} ${c2.y} ${p1.x} ${p1.y}`;
+
+  const g = document.createElementNS(SVGNS, 'g');
+  g.setAttribute('class', 'edge' + (opts.ghost ? ' is-ghost' : '') + (opts.hot ? ' is-hot' : ''));
+  g.dataset.from = def.from; g.dataset.to = def.to;
+  if (opts.step) g.dataset.step = opts.step;
+
+  const path = document.createElementNS(SVGNS, 'path');
+  path.setAttribute('d', d); g.appendChild(path);
+
+  const labelText = opts.step ? `${circled(opts.step)} ${def.label}` : def.label;
+  if (labelText && !opts.ghost) {
+    const m = bezierPoint(p0, c1, c2, p1, 0.5);
+    const w = labelText.length * 5.9 + 14;
+    const rect = document.createElementNS(SVGNS, 'rect');
+    rect.setAttribute('class', 'edge__labelbg');
+    rect.setAttribute('x', m.x - w/2); rect.setAttribute('y', m.y - 8);
+    rect.setAttribute('width', w); rect.setAttribute('height', 16); rect.setAttribute('rx', 5);
+    g.appendChild(rect);
+    const text = document.createElementNS(SVGNS, 'text');
+    text.setAttribute('class', 'edge__label');
+    text.setAttribute('x', m.x); text.setAttribute('y', m.y + 3.5);
+    text.setAttribute('text-anchor', 'middle');
+    text.textContent = labelText;
+    g.appendChild(text);
+  }
+  edgesSvg.appendChild(g);
+  if (!opts.ghost) edgeEls.push({ el: g, from: def.from, to: def.to, step: opts.step });
+  return g;
+}
+
+/* ---------- Hover (node) — only in arch mode ---------- */
+function setHover(id) {
+  if (activeFlow) return; // flow mode controls its own emphasis
+  if (!id) {
+    edgeEls.forEach(({ el }) => el.classList.remove('is-hot', 'is-dim'));
+    Object.values(nodeEls).forEach((el) => el.classList.remove('is-dim', 'is-linked'));
+    return;
+  }
+  const linked = new Set([id]);
+  edgeEls.forEach(({ el, from, to }) => {
+    const hit = from === id || to === id;
+    el.classList.toggle('is-hot', hit);
+    el.classList.toggle('is-dim', !hit);
+    if (hit) { linked.add(from); linked.add(to); }
+  });
+  Object.entries(nodeEls).forEach(([nid, el]) => {
+    if (nid === id || el.classList.contains('is-selected')) {
+      el.classList.remove('is-dim');
+      el.classList.toggle('is-linked', nid !== id && linked.has(nid));
+    } else {
+      el.classList.toggle('is-linked', linked.has(nid));
+      el.classList.toggle('is-dim', !linked.has(nid));
+    }
+  });
+}
+
+/* ---------- Hover (flow step) ---------- */
+function emphasizeStep(step) {
+  flowEdgeEls.forEach(({ el, step: s }) => el.classList.toggle('is-faded', step != null && s !== step));
+}
+
+/* ---------- Connections ---------- */
+function connectionsOf(id) {
+  const out = [], inc = [];
+  (currentGraph.edges || []).forEach((e) => {
+    if (e.from === id) out.push({ id: e.to, label: e.label });
+    if (e.to === id) inc.push({ id: e.from, label: e.label });
+  });
+  return { out, inc };
+}
+
+/* ---------- Selection / detail ---------- */
+let selectedId = null;
+function selectNode(id) {
+  selectedId = id;
+  Object.entries(nodeEls).forEach(([nid, el]) => el.classList.toggle('is-selected', nid === id));
+  renderDetail(nodeIndex[id]);
+}
+
+function renderDetail(n) {
+  panel.classList.remove('no-close');
+  panelHeader.innerHTML =
+    `<div class="panel__cat">${n.cat}</div>` +
+    `<div class="panel__titlerow"><span class="panel__title">${n.name}</span>` +
+    `${n.port ? `<span class="panel__port">${n.port}</span>` : ''}</div>` +
+    `${n.tech ? `<div class="panel__tech">${n.tech}</div>` : ''}`;
+
+  const { out, inc } = connectionsOf(n.id);
+  const connRow = (c, dir) =>
+    `<div class="conn" data-go="${c.id}"><span class="conn__dir">${dir}</span>` +
+    `<span class="conn__name">${nodeIndex[c.id] ? nodeIndex[c.id].name : c.id}</span>` +
+    `${c.label ? `<span class="conn__label">${c.label}</span>` : ''}</div>`;
+
+  let html = '';
+  if (activeFlow) html += `<div class="backlink" id="backToFlow">← Back to ${currentView.name} steps</div>`;
+  html += `<div class="psection"><div class="psection__label">Overview</div><p>${n.summary}</p></div>`;
+  if (n.responsibilities && n.responsibilities.length) {
+    html += `<div class="psection"><div class="psection__label">Responsibilities</div><ul class="plist">` +
+      n.responsibilities.map((r) => `<li>${r}</li>`).join('') + `</ul></div>`;
+  }
+  if (out.length || inc.length) {
+    html += `<div class="psection"><div class="psection__label">Connections</div>` +
+      out.map((c) => connRow(c, '→')).join('') + inc.map((c) => connRow(c, '←')).join('') + `</div>`;
+  }
+  if (n.notes) html += `<div class="psection"><div class="psection__label">Notes</div><div class="hint">${n.notes}</div></div>`;
+  if (n.detail) html += `<div class="psection"><button class="btn-drill" id="drillBtn">⤢ Open detailed diagram</button></div>`;
+
+  panelBody.innerHTML = html;
+  panelBody.scrollTop = 0;
+  panelBody.querySelectorAll('.conn[data-go]').forEach((row) => row.addEventListener('click', () => selectNode(row.dataset.go)));
+  const back = document.getElementById('backToFlow');
+  if (back) back.addEventListener('click', () => { clearSelection(); renderFlowPanel(currentView); });
+  const drill = document.getElementById('drillBtn');
+  if (drill) drill.addEventListener('click', () => { /* drill-down hook (no detail graphs yet) */ });
+}
+
+function clearSelection() {
+  selectedId = null;
+  Object.values(nodeEls).forEach((el) => el.classList.remove('is-selected'));
+}
+
+/* ---------- Arch overview panel ---------- */
+function renderArchOverview() {
+  clearSelection();
+  panel.classList.add('no-close');
+  panelHeader.innerHTML =
+    `<div class="panel__cat">Railway · Cloudflare Access · S3</div>` +
+    `<div class="panel__titlerow"><span class="panel__title">Overall Architecture</span></div>` +
+    `<div class="panel__tech">Private photo gallery architecture</div>`;
+  panelBody.innerHTML =
+    `<div class="psection"><div class="hint">Click a component to see its details: port, tech, responsibilities and connections. Hover a node to highlight its related links.</div></div>` +
+    `<div class="psection"><div class="psection__label">Tiers</div>` +
+      ROOT_GRAPH.lanes.map(l => `<div class="legend-row"><span class="legend-swatch"></span>${l.label}</div>`).join('') + `</div>` +
+    `<div class="psection"><div class="psection__label">Connections</div>` +
+      `<div class="legend-row"><span class="legend-line"></span>Request / data flow</div>` +
+      `<div class="legend-row"><span class="legend-line hot"></span>Highlighted on hover</div></div>`;
+}
+
+/* ---------- Flow panel (numbered steps) ---------- */
+function renderFlowPanel(view) {
+  clearSelection();
+  panel.classList.add('no-close');
+  const flow = view.flow;
+  panelHeader.innerHTML =
+    `<div class="panel__cat">Flow</div>` +
+    `<div class="panel__titlerow"><span class="panel__title">${view.name}</span></div>` +
+    `${view.subtitle ? `<div class="panel__tech">${view.subtitle}</div>` : ''}`;
+
+  let html = `<div class="psection"><div class="hint">${flow.summary}</div></div>`;
+  html += `<div class="flow-toolbar">` +
+    `<button class="btn-detail ${flowDetail ? 'is-on' : ''}" id="flowDetailBtn">` +
+    `${flowDetail ? '▾ Hide call details' : '▸ Show call details'}</button></div>`;
+  html += `<div class="psection"><div class="psection__label">Steps</div>`;
+  let lastPhase = null;
+  flow.steps.forEach((s, i) => {
+    if (s.phase && s.phase !== lastPhase) {
+      const phaseOff = flow.phaseFlows && flow.phaseFlows[s.phase] && !stepVisible(flow, s);
+      html += `<div class="phase-label ${phaseOff ? 'is-off' : ''}">${s.phase}</div>`;
+      lastPhase = s.phase;
+    }
+    const vis = stepVisible(flow, s);
+    const fromName = nodeIndex[s.from] ? nodeIndex[s.from].name : s.from;
+    const toName = nodeIndex[s.to] ? nodeIndex[s.to].name : s.to;
+    html += `<div class="step ${vis ? '' : 'step--disabled'}" data-step="${i + 1}">` +
+      `<div class="step__num">${i + 1}</div>` +
+      `<div class="step__main"><div class="step__route">${fromName} <span class="ar">→</span> ${toName}</div>` +
+      `<div class="step__act">${s.act || s.label}</div>` +
+      (flowDetail ? detailBlock(s.det) : '') +
+      `</div></div>`;
+  });
+  html += `</div>`;
+  panelBody.innerHTML = html;
+  panelBody.scrollTop = 0;
+  const dbtn = document.getElementById('flowDetailBtn');
+  if (dbtn) dbtn.addEventListener('click', () => { flowDetail = !flowDetail; renderFlowPanel(view); });
+  // only enabled (selected) steps drive the canvas highlight
+  panelBody.querySelectorAll('.step[data-step]:not(.step--disabled)').forEach((row) => {
+    const n = parseInt(row.dataset.step, 10);
+    row.addEventListener('mouseenter', () => emphasizeStep(n));
+    row.addEventListener('mouseleave', () => emphasizeStep(null));
+  });
+}
+
+const DET_KIND = {
+  go:       'Go service',
+  db:       'Postgres',
+  engine:   'Camunda · Zeebe',
+  external: 'External',
+  gateway:  'Gateway',
+};
+function detailBlock(det) {
+  if (!det) return '';
+  const row = (k, v, cls) => `<div class="det-row"><span class="k">${k}</span><span class="v ${cls || ''}">${v}</span></div>`;
+  let inner = `<span class="step__det-tag">${DET_KIND[det.kind] || det.kind || ''}</span>`;
+  if (det.api)   inner += row('API', det.api);
+  if (det.svc)   inner += row('service', det.svc);
+  if (det.fn)    inner += row('fn', det.fn);
+  if (det.table) inner += row('table', det.table);
+  if (det.src)   inner += row('src', det.src, 'src');
+  if (det.note)  inner += row('note', det.note, 'is-note');
+  return `<div class="step__det">${inner}</div>`;
+}
+
+/* ---------- Sidebar ---------- */
+function buildSidebar() {
+  const sb = document.getElementById('sidebar');
+  let html = `<div class="sidebar__brand"><div class="sidebar__brand-title">Gallery Architecture</div>` +
+             `<div class="sidebar__brand-sub">Node 22 · Hono · S3 · AI search</div></div>`;
+  const activeId = currentView && currentView.id;
+  VIEWS.forEach((v) => {
+    if (v.group) {
+      html += `<div class="nav-group"><div class="nav-group__label">${v.group}</div>`;
+      v.items.forEach((it) => {
+        html += `<div class="nav-subitem ${activeId === it.id ? 'is-active' : ''}" data-view="${it.id}">${it.name}</div>`;
+      });
+      html += `</div>`;
+    } else {
+      html += `<div class="nav-item ${activeId === v.id ? 'is-active' : ''}" data-view="${v.id}">${v.name}</div>`;
+    }
+  });
+  sb.innerHTML = html;
+  sb.querySelectorAll('[data-view]').forEach((el) => el.addEventListener('click', () => selectView(el.dataset.view)));
+}
+
+/* ---------- Subflow toolbar (above the diagram) ---------- */
+function renderCanvasToolbar() {
+  const tb = document.getElementById('canvasToolbar');
+  if (!currentView || currentView.type !== 'flow' || !currentView.subflows) { tb.innerHTML = ''; return; }
+  let html = `<span class="canvas-toolbar__label">Subflows</span>`;
+  currentView.subflows.forEach((sf) => {
+    const on = flowSel.has(sf.key);
+    html += `<label class="subflow ${on ? 'is-on' : ''}"><input type="checkbox" data-sf="${sf.key}" ${on ? 'checked' : ''}>` +
+            `<span>${sf.label}</span></label>`;
+  });
+  tb.innerHTML = html;
+  tb.querySelectorAll('input[data-sf]').forEach((cb) => cb.addEventListener('change', () => {
+    if (cb.checked) flowSel.add(cb.dataset.sf); else flowSel.delete(cb.dataset.sf);
+    cb.closest('.subflow').classList.toggle('is-on', cb.checked);
+    renderGraph(currentView.base, currentView.flow);  // re-filter arrows
+    renderFlowPanel(currentView);                      // re-disable steps
+  }));
+}
+
+function flatViews() {
+  const out = [];
+  VIEWS.forEach((v) => { if (v.group) v.items.forEach((it) => out.push(it)); else out.push(v); });
+  return out;
+}
+
+function selectView(id) {
+  const view = flatViews().find((v) => v.id === id);
+  if (!view) return;
+  currentView = view;
+  // reset subflow selection to "all on" for this view (no-op when no subflows)
+  flowSel = new Set((view.subflows || []).map((s) => s.key));
+  buildSidebar();          // nav: active state
+  renderCanvasToolbar();   // subflow checkboxes above the diagram
+  if (view.type === 'flow') {
+    renderGraph(view.base, view.flow);
+    renderFlowPanel(view);
+  } else {
+    renderGraph(view.graph, null);
+    renderArchOverview();
+  }
+  renderCrumbs();
+}
+
+function renderCrumbs() {
+  const el = document.getElementById('crumbs');
+  const group = VIEWS.find((v) => v.group && v.items.some((i) => i.id === currentView.id));
+  const parts = [];
+  if (group) parts.push(group.group);
+  parts.push(currentView.name);
+  el.innerHTML = parts.map((p, i) => {
+    const last = i === parts.length - 1;
+    return (i > 0 ? '<span class="crumb__sep">›</span>' : '') +
+      `<span class="crumb ${last ? 'is-current' : ''}">${p}</span>`;
+  }).join('');
+}
+
+/* ---------- Scaling ---------- */
+function layout() {
+  const area = document.getElementById('canvasArea');
+  const vp = document.getElementById('viewport');
+  const avail = area.clientWidth - 48;
+  const scale = Math.max(0.25, Math.min(1.2, avail / currentGraph.width));
+  stage.style.transform = `scale(${scale})`;
+  vp.style.width = currentGraph.width * scale + 'px';
+  vp.style.height = currentGraph.height * scale + 'px';
+}
+window.addEventListener('resize', layout);
+
+/* ---------- Theme ---------- */
+function currentTheme() { return document.documentElement.getAttribute('data-theme'); }
+function applyThemeUI() {
+  const dark = currentTheme() === 'dark';
+  document.getElementById('themeIcon').textContent = dark ? '☀️' : '🌙';
+  document.getElementById('themeLabel').textContent = dark ? 'Light' : 'Dark';
+}
+document.getElementById('themeToggle').addEventListener('click', () => {
+  const next = currentTheme() === 'dark' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', next);
+  try { localStorage.setItem('gallery-arch-theme', next); } catch (e) {}
+  applyThemeUI();
+});
+
+/* ---------- Panel close ---------- */
+document.getElementById('panelClose').addEventListener('click', () => {
+  clearSelection();
+  if (activeFlow) renderFlowPanel(currentView); else renderArchOverview();
+});
+
+/* ---------- Boot ---------- */
+applyThemeUI();
+buildSidebar();
+selectView('overall');
+</script>
+</body>
+</html>

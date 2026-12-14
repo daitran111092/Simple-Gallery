@@ -15,9 +15,12 @@ import { Embedder } from '../src/ai/embedder.js';
 import { AiIndex } from '../src/ai/index-store.js';
 import { clearFacesOf, createFaces, flushAll } from '../src/faces/setup.js';
 
-const [dir, album] = process.argv.slice(2);
+// --no-analyze (or `npm run import:no-ai`): upload only; analyze later from the admin page or `npm run ai-index`.
+const args = process.argv.slice(2);
+const noAnalyze = args.includes('--no-analyze');
+const [dir, album] = args.filter((a) => a !== '--no-analyze');
 if (!dir || !album) {
-  console.error('Usage: npm run import -- <dir> <album>');
+  console.error('Usage: npm run import -- <dir> <album> [--no-analyze]');
   process.exit(2);
 }
 
@@ -32,7 +35,9 @@ const cfg = loadConfig({
 const storage = new Storage(new S3Client({ region: cfg.awsRegion }), cfg);
 
 let analyze: ImportAnalyze | undefined;
-if (cfg.ai) {
+if (noAnalyze) {
+  console.log('analysis skipped (--no-analyze)');
+} else if (cfg.ai) {
   const index = new AiIndex(storage, cfg, { captionModel: cfg.ai.captionModel });
   const faces = await createFaces(storage, cfg);
   const analyzer = new Analyzer({

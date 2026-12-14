@@ -14,6 +14,7 @@
     "thumbs": "node --env-file-if-exists=.env --import tsx scripts/backfill.ts",
     "preview": "tsx scripts/preview.ts",
     "import": "node --env-file-if-exists=.env --import tsx scripts/import.ts",
+    "import:no-ai": "node --env-file-if-exists=.env --import tsx scripts/import.ts --no-analyze",
     "ai-index": "node --env-file-if-exists=.env --import tsx scripts/ai-index.ts"
   },
   "dependencies": {

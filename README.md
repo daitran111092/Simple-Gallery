@@ -130,6 +130,7 @@ Với số lượng lớn (hàng chục GB) nên import bằng CLI trên máy th
    ```bash
    npm run import -- "<thư-mục>" "<album>"   # tự đọc .env; album con viết dạng "Cha/Con"
    # tương đương: node --env-file=.env --import tsx scripts/import.ts <thư-mục> <album>
+   npm run import:no-ai -- "<thư-mục>" "<album>"   # chỉ upload, bỏ qua phân tích AI/khuôn mặt (làm sau bằng "Analyze now" hoặc npm run ai-index)
    ```
 
 - Chỉ lấy `.jpg`/`.jpeg` nằm trực tiếp trong thư mục, không đệ quy vào thư mục con.

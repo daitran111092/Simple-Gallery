@@ -13,6 +13,7 @@ import { Analyzer } from '../src/ai/analyzer.js';
 import { createCaptioner } from '../src/ai/captioner.js';
 import { Embedder } from '../src/ai/embedder.js';
 import { AiIndex } from '../src/ai/index-store.js';
+import { createModerator } from '../src/ai/moderator.js';
 import { clearFacesOf, createFaces, flushAll } from '../src/faces/setup.js';
 
 const [dir, album] = process.argv.slice(2);
@@ -44,6 +45,7 @@ if (cfg.ai) {
     processor: { ensureView: async () => false },
     cfg,
     faces,
+    moderator: createModerator(cfg),
   });
   analyze = {
     has: (a, f) => analyzer.isComplete(a, f),

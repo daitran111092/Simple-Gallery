@@ -16,6 +16,7 @@ import { Embedder } from './ai/embedder.js';
 import { AiIndex } from './ai/index-store.js';
 import { Analyzer } from './ai/analyzer.js';
 import { Searcher } from './ai/searcher.js';
+import { createModerator } from './ai/moderator.js';
 import { createFaces } from './faces/setup.js';
 
 const cfg = loadConfig(process.env);
@@ -34,15 +35,26 @@ const thumbnailer = new Thumbnailer(storage, cfg, imageLimit);
 let analyzer: Analyzer | undefined;
 let searcher: Searcher | undefined;
 let ai: AdminDeps['ai'];
+let moderation: AiIndex | undefined;
 // Set once the background face setup succeeds; the app and admin routes read it per request.
 let faces: Awaited<ReturnType<typeof createFaces>>;
 const processor = new Processor(storage, cfg, imageLimit, (a, f) => analyzer?.enqueue(a, [f]));
 if (cfg.ai) {
   const embedder = new Embedder(cfg.ai.voyageApiKey);
   const index = new AiIndex(storage, cfg, { captionModel: cfg.ai.captionModel });
-  analyzer = new Analyzer({ captioner: createCaptioner(cfg.ai), embedder, index, storage, processor, cfg });
+  analyzer = new Analyzer({
+    captioner: createCaptioner(cfg.ai),
+    embedder,
+    index,
+    storage,
+    processor,
+    cfg,
+    moderator: createModerator(cfg),
+  });
   searcher = new Searcher({ embedder, index });
   ai = { analyzer, index };
+  if (cfg.moderation) moderation = index;
+  console.log(`moderation ${cfg.moderation ? 'on' : 'off'}`);
 }
 const verify = createVerifier({ teamDomain: cfg.cfTeamDomain, aud: cfg.cfAccessAud });
 
@@ -55,6 +67,7 @@ const app = createApp({
   verify,
   search: searcher,
   faces: () => faces,
+  moderation,
   admin: { storage, policies, editor: policyEditor, processor, ai, faces: () => faces },
 });
 

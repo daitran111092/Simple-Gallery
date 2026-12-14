@@ -259,3 +259,11 @@ main .people button.rename { padding: 0; width: 28px; height: 28px; flex: none; 
 .viewer-list.inherited .email { opacity: .75; }
 .viewer-list .via { font-size: 13px; color: var(--lav); }
 .viewer-list .via a { color: var(--lav); }
+
+/* ─── Sensitivity filter (managers) ─── */
+.sens { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+.sens a { padding: 5px 12px; border-radius: 999px; border: 1px solid var(--line); background: rgba(22,18,58,.5); color: var(--lav);
+  font: 600 13px var(--display); text-decoration: none; white-space: nowrap; transition: border-color .2s, color .2s; }
+.sens a .count { font: 500 12px var(--ui); color: var(--muted); }
+.sens a:hover, .sens a:focus-visible { border-color: var(--star); color: var(--star); outline: none; }
+.sens a.on { border-color: var(--pink); color: var(--pink); }

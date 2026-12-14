@@ -5,6 +5,12 @@ import { ConditionalJsonDoc, type DocCodec, type DocStorage } from './json-doc.j
 export type AiEntry = { caption: string; tags: string[]; embedding: Float32Array; analyzedAt: string };
 export type IndexStorage = DocStorage;
 
+/** 0 safe, 1 suggestive, 2 nudity, 3 explicit (see ai/moderator.ts). */
+export type ModerationLevel = 0 | 1 | 2 | 3;
+export type ModerationLabel = { name: string; confidence: number };
+/** `score`: highest confidence among the labels at `level` (0 when safe); ranks photos within a level. */
+export type Moderation = { level: ModerationLevel; score: number; labels: ModerationLabel[]; at: string };
+
 type Failure = { reason: string; at: string };
 
 /** Decoded index file. `deleted` holds tombstones so a stale writer cannot resurrect a removed photo. */
@@ -13,11 +19,15 @@ type Doc = {
   entries: Map<string, AiEntry>;
   failed: Map<string, Failure>;
   deleted: Map<string, string>;
+  moderation: Map<string, Moderation>;
+  moderationFailed: Map<string, Failure>;
 };
 
 type Op =
   | { kind: 'upsert'; key: string; entry: AiEntry }
   | { kind: 'fail'; key: string; failure: Failure }
+  | { kind: 'moderate'; key: string; moderation: Moderation }
+  | { kind: 'moderationFail'; key: string; failure: Failure }
   | { kind: 'remove'; album: string; file?: string; at: string };
 
 const VERSION = 1;
@@ -41,7 +51,14 @@ function decodeEmbedding(s: string): Float32Array {
   return out;
 }
 
-const emptyDoc = (): Doc => ({ captionModel: '', entries: new Map(), failed: new Map(), deleted: new Map() });
+const emptyDoc = (): Doc => ({
+  captionModel: '',
+  entries: new Map(),
+  failed: new Map(),
+  deleted: new Map(),
+  moderation: new Map(),
+  moderationFailed: new Map(),
+});
 
 function parseDoc(text: string): Doc {
   const raw = JSON.parse(text) as {
@@ -50,6 +67,8 @@ function parseDoc(text: string): Doc {
     entries?: Record<string, { caption: string; tags: string[]; embedding: string; analyzedAt: string }>;
     failed?: Record<string, Failure>;
     deleted?: Record<string, string>;
+    moderation?: Record<string, Moderation>;
+    moderationFailed?: Record<string, Failure>;
   };
   if (raw?.version !== VERSION) throw new Error(`AI index: unsupported version ${JSON.stringify(raw?.version)}`);
   const entries = new Map<string, AiEntry>();
@@ -67,6 +86,9 @@ function parseDoc(text: string): Doc {
     entries,
     failed: new Map(Object.entries(raw.failed ?? {})),
     deleted: new Map(Object.entries(raw.deleted ?? {})),
+    // Documents written before moderation existed have neither map.
+    moderation: new Map(Object.entries(raw.moderation ?? {})),
+    moderationFailed: new Map(Object.entries(raw.moderationFailed ?? {})),
   };
 }
 
@@ -82,6 +104,8 @@ function serializeDoc(d: Doc): string {
     entries,
     failed: Object.fromEntries(d.failed),
     deleted: Object.fromEntries(d.deleted),
+    moderation: Object.fromEntries(d.moderation),
+    moderationFailed: Object.fromEntries(d.moderationFailed),
   });
 }
 
@@ -103,18 +127,38 @@ function applyOp(d: Doc, op: Op): boolean {
       if (removedAfter(d, op.key, op.failure.at)) return false;
       d.failed.set(op.key, op.failure);
       return true;
+    case 'moderate':
+      if (removedAfter(d, op.key, op.moderation.at)) return false;
+      d.moderation.set(op.key, op.moderation);
+      d.moderationFailed.delete(op.key);
+      return true;
+    case 'moderationFail':
+      if (removedAfter(d, op.key, op.failure.at)) return false;
+      d.moderationFailed.set(op.key, op.failure);
+      return true;
     case 'remove': {
       const prefix = `${op.album}/`;
       const keys =
         op.file !== undefined
           ? [keyOf(op.album, op.file)]
-          : [...new Set([...d.entries.keys(), ...d.failed.keys()])].filter((k) => k.startsWith(prefix));
+          : [...new Set([...d.entries.keys(), ...d.failed.keys(), ...d.moderation.keys(), ...d.moderationFailed.keys()])].filter(
+              (k) => k.startsWith(prefix),
+            );
       let changed = false;
       for (const k of keys) {
         // A record written after this removal (by another writer) wins over it.
-        if (isAfter(d.entries.get(k)?.analyzedAt, op.at) || isAfter(d.failed.get(k)?.at, op.at)) continue;
+        if (
+          isAfter(d.entries.get(k)?.analyzedAt, op.at) ||
+          isAfter(d.failed.get(k)?.at, op.at) ||
+          isAfter(d.moderation.get(k)?.at, op.at) ||
+          isAfter(d.moderationFailed.get(k)?.at, op.at)
+        ) {
+          continue;
+        }
         changed = d.entries.delete(k) || changed;
         changed = d.failed.delete(k) || changed;
+        changed = d.moderation.delete(k) || changed;
+        changed = d.moderationFailed.delete(k) || changed;
         if (!removedAfter(d, k, op.at) && d.deleted.get(k) !== op.at) {
           d.deleted.set(k, op.at);
           changed = true;
@@ -137,6 +181,8 @@ function indexCodec(captionModel: string | undefined): DocCodec<Doc, Op> {
       entries: new Map(d.entries),
       failed: new Map(d.failed),
       deleted: new Map(d.deleted),
+      moderation: new Map(d.moderation),
+      moderationFailed: new Map(d.moderationFailed),
     }),
   };
 }
@@ -192,7 +238,29 @@ export class AiIndex {
     this.doc.push({ kind: 'fail', key: keyOf(album, file), failure: { reason, at: this.stamp() } });
   }
 
-  /** `file` omitted → every key of the album. */
+  /** Moderation records by "album/file". */
+  async moderations(): Promise<ReadonlyMap<string, Moderation>> {
+    return (await this.doc.current()).moderation;
+  }
+
+  /** 'entry' when scored, 'failed' when only a failure is recorded, undefined when unknown. */
+  async moderationStatus(album: string, file: string): Promise<'entry' | 'failed' | undefined> {
+    const d = await this.doc.current();
+    const k = keyOf(album, file);
+    if (d.moderation.has(k)) return 'entry';
+    return d.moderationFailed.has(k) ? 'failed' : undefined;
+  }
+
+  setModeration(album: string, file: string, m: Omit<Moderation, 'at'>): void {
+    const moderation: Moderation = { level: m.level, score: m.score, labels: m.labels, at: this.stamp() };
+    this.doc.push({ kind: 'moderate', key: keyOf(album, file), moderation });
+  }
+
+  markModerationFailed(album: string, file: string, reason: string): void {
+    this.doc.push({ kind: 'moderationFail', key: keyOf(album, file), failure: { reason, at: this.stamp() } });
+  }
+
+  /** `file` omitted → every key of the album (captions and moderation). */
   remove(album: string, file?: string): void {
     this.doc.push({ kind: 'remove', album, file, at: this.stamp() });
   }

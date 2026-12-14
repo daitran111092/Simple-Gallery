@@ -369,3 +369,79 @@ describe('AiIndex', () => {
     await expect(new AiIndex(fs.storage, cfg).entries()).rejects.toThrow('S3 down');
   });
 });
+
+describe('AiIndex moderation', () => {
+  const mod = (level: 0 | 1 | 2 | 3 = 1, score = 80) => ({ level, score, labels: [{ name: 'Suggestive', confidence: score }] });
+
+  it('records, reloads and reports moderation status', async () => {
+    const fs = fakeStorage();
+    const a = new AiIndex(fs.storage, cfg, { now: clock().now });
+    expect(await a.moderationStatus('al', 'x.jpg')).toBeUndefined();
+    a.markModerationFailed('al', 'y.jpg', 'bad');
+    a.setModeration('al', 'x.jpg', mod(2, 91.5));
+    await a.flush();
+    expect(fs.json().moderation['al/x.jpg']).toEqual({ ...mod(2, 91.5), at: '2026-12-07T00:00:00.000Z' });
+
+    const b = new AiIndex(fs.storage, cfg);
+    expect(await b.moderationStatus('al', 'x.jpg')).toBe('entry');
+    expect(await b.moderationStatus('al', 'y.jpg')).toBe('failed');
+    expect((await b.moderations()).get('al/x.jpg')?.level).toBe(2);
+    // Moderation alone does not make the caption step done.
+    expect(await b.status('al', 'x.jpg')).toBeUndefined();
+  });
+
+  it('a later success clears the recorded failure', async () => {
+    const fs = fakeStorage();
+    const a = new AiIndex(fs.storage, cfg);
+    a.markModerationFailed('al', 'x.jpg', 'bad');
+    a.setModeration('al', 'x.jpg', mod());
+    await a.flush();
+    expect(fs.json().moderationFailed).toEqual({});
+    expect(await a.moderationStatus('al', 'x.jpg')).toBe('entry');
+  });
+
+  it('removing a photo or an album drops its moderation records', async () => {
+    const fs = fakeStorage();
+    const c = clock();
+    const a = new AiIndex(fs.storage, cfg, { now: c.now });
+    a.setModeration('al', 'x.jpg', mod());
+    a.setModeration('al', 'y.jpg', mod());
+    a.markModerationFailed('al', 'z.jpg', 'bad');
+    a.setModeration('other', 'x.jpg', mod());
+    c.advance(1000);
+    a.remove('al', 'x.jpg');
+    await a.flush();
+    expect(Object.keys(fs.json().moderation).sort()).toEqual(['al/y.jpg', 'other/x.jpg']);
+    c.advance(1000);
+    a.remove('al');
+    await a.flush();
+    expect(Object.keys(fs.json().moderation)).toEqual(['other/x.jpg']);
+    expect(fs.json().moderationFailed).toEqual({});
+  });
+
+  it('a stale moderation write does not resurrect a removed photo', async () => {
+    const fs = fakeStorage();
+    const stale = new AiIndex(fs.storage, cfg, { now: clock('2026-12-01T00:00:00.000Z').now });
+    const remover = new AiIndex(fs.storage, cfg, { now: clock('2026-12-02T00:00:00.000Z').now });
+    remover.remove('al', 'x.jpg');
+    await remover.flush();
+    stale.setModeration('al', 'x.jpg', mod());
+    await stale.flush();
+    expect(await new AiIndex(fs.storage, cfg).moderationStatus('al', 'x.jpg')).toBeUndefined();
+  });
+
+  it('reads documents written before moderation existed', async () => {
+    const fs = fakeStorage();
+    const a = new AiIndex(fs.storage, cfg);
+    a.upsert('al', 'x.jpg', entry(1));
+    await a.flush();
+    const doc = fs.json();
+    delete doc.moderation;
+    delete doc.moderationFailed;
+    const old = fakeStorage();
+    await old.storage.putConditionalEtag(KEY, JSON.stringify(doc), 'application/json', { ifNoneMatch: '*' });
+    const b = new AiIndex(old.storage, cfg);
+    expect((await b.moderations()).size).toBe(0);
+    expect(await b.status('al', 'x.jpg')).toBe('entry');
+  });
+});

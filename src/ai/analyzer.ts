@@ -9,6 +9,7 @@ import type { FaceRecognizer } from '../faces/recognizer.js';
 import { CaptionError, type Captioner } from './captioner.js';
 import type { Embedder } from './embedder.js';
 import type { AiIndex } from './index-store.js';
+import type { Moderator } from './moderator.js';
 
 export type AnalyzerFaces = { recognizer: Pick<FaceRecognizer, 'recognize'>; store: FaceStore };
 
@@ -22,18 +23,22 @@ export type AnalyzerDeps = {
   concurrency?: number;
   /** Face step; absent when face recognition is off (or not attached yet, see setFaces). */
   faces?: AnalyzerFaces;
+  /** Sensitivity step; absent when moderation is off. */
+  moderator?: Pick<Moderator, 'moderate'>;
 };
 
 /**
  * Which steps count as missing: by default those with neither a result nor a failure recorded;
- * `retryFailed` adds failed ones; `force` re-runs the caption step even when done (never a done face step).
+ * `retryFailed` adds failed ones; `force` re-runs the caption and moderation steps even when done (never a done face step).
  */
 export type MissingOptions = { retryFailed?: boolean; force?: boolean };
 
-type Steps = { caption: boolean; faces: boolean };
+type Steps = { caption: boolean; faces: boolean; moderation: boolean };
 
-/** Rekognition errors that retrying the same image cannot fix; the face step is then recorded as failed. */
-const PERMANENT_FACE_ERRORS = new Set(['InvalidImageFormatException', 'ImageTooLargeException', 'InvalidParameterException']);
+const anyStep = (s: Steps): boolean => s.caption || s.faces || s.moderation;
+
+/** Rekognition errors that retrying the same image cannot fix; the face or moderation step is then recorded as failed. */
+const PERMANENT_REK_ERRORS = new Set(['InvalidImageFormatException', 'ImageTooLargeException', 'InvalidParameterException']);
 
 const pending = (status: string | undefined, retryFailed: boolean | undefined): boolean =>
   status === undefined || (status === 'failed' && !!retryFailed);
@@ -54,8 +59,8 @@ export function parseAiIndexArgs(argv: readonly string[]): { album: string | und
 }
 
 /**
- * Captions and embeds photos into the AI index and, with `faces`, recognizes their faces;
- * each step runs only when missing. On the server it runs as a background queue.
+ * Captions and embeds photos into the AI index, with `faces` recognizes their faces and with
+ * `moderator` scores how suggestive they are; each step runs only when missing. On the server it runs as a background queue.
  */
 export class Analyzer {
   private readonly limit: ReturnType<typeof pLimit>;
@@ -89,7 +94,7 @@ export class Analyzer {
   async analyzeStored(album: string, file: string, opts: MissingOptions = {}): Promise<'ok' | 'failed' | 'skipped'> {
     const { storage, processor, cfg } = this.deps;
     const steps = await this.steps(album, file, opts);
-    if (!steps.caption && !steps.faces) return 'skipped';
+    if (!anyStep(steps)) return 'skipped';
     let key: string;
     if (isJpeg(file)) {
       if (!(await processor.ensureView(album, file))) return 'skipped';
@@ -112,15 +117,14 @@ export class Analyzer {
     for (const file of files) {
       if (!isImageFile(file)) continue;
       const steps = await this.steps(album, file, opts, faceStore);
-      if (steps.caption || steps.faces) out.push(file);
+      if (anyStep(steps)) out.push(file);
     }
     return out;
   }
 
   /** True when no step is missing (a recorded failure counts as done). */
   async isComplete(album: string, file: string): Promise<boolean> {
-    const steps = await this.steps(album, file, {});
-    return !steps.caption && !steps.faces;
+    return !anyStep(await this.steps(album, file, {}));
   }
 
   /** Fire-and-forget, deduped; flushes the index and face store when the queue drains; never throws. Returns number queued. */
@@ -152,16 +156,17 @@ export class Analyzer {
     opts: MissingOptions,
     faceStore: { broken: boolean } = { broken: false },
   ): Promise<Steps> {
-    const { index } = this.deps;
+    const { index, moderator } = this.deps;
     const caption = !!opts.force || pending(await index.status(album, file), opts.retryFailed);
+    const moderation = !!moderator && (!!opts.force || pending(await index.moderationStatus(album, file), opts.retryFailed));
     const faces = this.faces;
-    if (!faces || faceStore.broken) return { caption, faces: false };
+    if (!faces || faceStore.broken) return { caption, faces: false, moderation };
     try {
-      return { caption, faces: pending(await faces.store.status(album, file), opts.retryFailed) };
+      return { caption, faces: pending(await faces.store.status(album, file), opts.retryFailed), moderation };
     } catch (err) {
       faceStore.broken = true;
       console.error(`analyze: face store unavailable, face step skipped (${album}/${file}):`, err);
-      return { caption, faces: false };
+      return { caption, faces: false, moderation };
     }
   }
 
@@ -169,6 +174,7 @@ export class Analyzer {
     let failed = false;
     if (steps.caption && (await this.captionStep(album, file, image)) === 'failed') failed = true;
     if (steps.faces && (await this.faceStep(album, file, image)) === 'failed') failed = true;
+    if (steps.moderation && (await this.moderationStep(album, file, image)) === 'failed') failed = true;
     return failed ? 'failed' : 'ok';
   }
 
@@ -212,12 +218,42 @@ export class Analyzer {
       await recognizer.recognize(album, file, input);
     } catch (err) {
       const name = (err as { name?: unknown })?.name;
-      if (typeof name === 'string' && PERMANENT_FACE_ERRORS.has(name)) {
+      if (typeof name === 'string' && PERMANENT_REK_ERRORS.has(name)) {
         return this.failFaces(store, album, file, `${name}: ${(err as Error).message}`);
       }
       throw err;
     }
     return 'ok';
+  }
+
+  /**
+   * Scores how suggestive the photo is (same 1920px input as the face step); records a failure on a decode
+   * error or a permanent Rekognition error; rethrows other errors (throttling etc.) with nothing recorded.
+   */
+  private async moderationStep(album: string, file: string, image: Buffer): Promise<'ok' | 'failed'> {
+    const { index, moderator } = this.deps;
+    let input: Buffer;
+    try {
+      input = await makeFaceInput(image);
+    } catch (err) {
+      return this.failModeration(album, file, `cannot decode: ${(err as Error).message}`);
+    }
+    try {
+      index.setModeration(album, file, await moderator!.moderate(input));
+    } catch (err) {
+      const name = (err as { name?: unknown })?.name;
+      if (typeof name === 'string' && PERMANENT_REK_ERRORS.has(name)) {
+        return this.failModeration(album, file, `${name}: ${(err as Error).message}`);
+      }
+      throw err;
+    }
+    return 'ok';
+  }
+
+  private failModeration(album: string, file: string, reason: string): 'failed' {
+    console.warn(`analyze: ${album}/${file} moderation failed: ${reason}`);
+    this.deps.index.markModerationFailed(album, file, reason);
+    return 'failed';
   }
 
   private fail(album: string, file: string, reason: string): 'failed' {

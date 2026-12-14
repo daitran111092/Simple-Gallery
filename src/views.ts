@@ -119,16 +119,18 @@ export function albumPage(
   people: Person[] = [],
   filter?: { personId: string; label: string },
   nav: AlbumNav = { parents: [], children: [] },
+  sens?: SensitivityBar,
 ): HtmlEscapedString {
-  const subAlbums = nav.children.length > 0 && !filter ? albumCards(nav.children, lastSegment) : '';
+  const filtered = !!filter || sens?.current !== undefined;
+  const subAlbums = nav.children.length > 0 && !filtered ? albumCards(nav.children, lastSegment) : '';
   const body = html`${breadcrumb(nav.parents)}<h1>${lastSegment(album)}</h1>
-${subAlbums}${people.length > 0 ? peopleSection(album, people) : ''}${filter
+${subAlbums}${people.length > 0 ? peopleSection(album, people) : ''}${sens ? sensitivityBar(sens) : ''}${filter
   ? html`<p class="filter"><span>Photos with ${filter.label}</span> <a href="${albumUrl('a', album)}">Show all</a></p>
 `
   : ''}${files.length === 0
-  ? nav.children.length > 0 && !filter
+  ? nav.children.length > 0 && !filtered
     ? ''
-    : html`<p class="empty">${filter ? 'No photos here.' : 'This album has no photos yet.'}</p>`
+    : html`<p class="empty">${filtered ? 'No photos here.' : 'This album has no photos yet.'}</p>`
   : html`<div class="grid">
 ${files.map((f) => {
   const full = albumUrl('view', album, f);
@@ -136,6 +138,33 @@ ${files.map((f) => {
 `;
 })}</div>`}`;
   return layout(lastSegment(album), email, body, { admin, ...(people.length > 0 ? { script: '/static/people.js' } : {}) });
+}
+
+/** Sensitivity chips for managers: `href(level)` links a filter, `href(undefined)` clears it. */
+export interface SensitivityBar {
+  /** Active filter: 0 = safe only, n = level n or higher. */
+  current?: number;
+  /** Photos at each level 0–3, among those listed. */
+  counts: [number, number, number, number];
+  href(level: number | undefined): string;
+}
+
+const SENS_CHIPS: { level: number | undefined; label: string }[] = [
+  { level: undefined, label: 'All' },
+  { level: 0, label: 'Safe' },
+  { level: 1, label: 'Suggestive+' },
+  { level: 2, label: 'Nudity+' },
+  { level: 3, label: 'Explicit' },
+];
+
+function sensitivityBar(bar: SensitivityBar): HtmlEscapedString {
+  const count = (level: number | undefined): number =>
+    level === undefined ? bar.counts.reduce((a, b) => a + b, 0) : level === 0 ? bar.counts[0] : bar.counts.slice(level).reduce((a, b) => a + b, 0);
+  return html`<nav class="sens" aria-label="Sensitivity">${SENS_CHIPS.map(
+    ({ level, label }) =>
+      html`<a href="${bar.href(level)}"${level === bar.current ? html` class="on" aria-current="true"` : ''}>${label} <span class="count">${count(level)}</span></a>`,
+  )}</nav>
+` as HtmlEscapedString;
 }
 
 /** "Mon", "Mon and Na", "Mon, Na and Bé". */
@@ -150,6 +179,7 @@ export function searchPage(
   admin = false,
   error?: string,
   withNames: string[] = [],
+  sens?: SensitivityBar,
 ): HtmlEscapedString {
   const heading =
     withNames.length > 0
@@ -166,7 +196,7 @@ ${hits.map(({ album, file, caption }) => {
   return html`<a class="item" href="${full}" data-full="${full}" data-download="${albumUrl('download', album, file)}"><img loading="lazy" src="${albumUrl('thumb', album, file)}" alt="${caption || file}"${caption ? html` title="${caption}"` : ''}><span class="album-name">${albumLabel(album)}</span></a>
 `;
 })}</div>`;
-  return layout('Search', email, html`${searchForm(query)}${heading}${results}`, { admin });
+  return layout('Search', email, html`${searchForm(query)}${sens ? sensitivityBar(sens) : ''}${heading}${results}`, { admin });
 }
 
 export function notFoundPage(): HtmlEscapedString {

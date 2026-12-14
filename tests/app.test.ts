@@ -876,3 +876,74 @@ describe('creators (viewer side)', () => {
     expect(body).toContain('href="/admin"');
   });
 });
+
+describe('sensitivity filter', () => {
+  const ALBUMS: Record<string, string[]> = { al: ['a.jpg', 'b.jpg', 'c.jpg', 'd.jpg', 'e.jpg'] };
+  const m = (level: 0 | 1 | 2 | 3, score: number) => ({ level, score, labels: [], at: '2026-12-15T00:00:00.000Z' });
+  const SCORES = new Map([
+    ['al/a.jpg', m(0, 0)],
+    ['al/b.jpg', m(1, 60)],
+    ['al/c.jpg', m(3, 90)],
+    ['al/d.jpg', m(1, 95)],
+  ]);
+
+  function app(opts: { admin?: boolean; moderation?: boolean } = {}) {
+    const { deps } = makeDeps({ images: ALBUMS, grants: ['al'] });
+    const policy: Policy = {
+      admins: new Set(opts.admin === false ? [] : ['alice@x.com']),
+      users: new Map([['alice@x.com', new Set(['al'])]]),
+    };
+    deps.policies = { get: async () => policy };
+    if (opts.moderation !== false) deps.moderation = { moderations: async () => SCORES };
+    return createApp(deps);
+  }
+
+  const order = (body: string) => [...body.matchAll(/<a class="item" href="\/view\/al\/([^"]+)"/g)].map((x) => x[1]);
+
+  it('managers see chips with per-level counts; the album is unchanged without a filter', async () => {
+    const body = await (await app().request('/a/al', alice)).text();
+    expect(body).toContain('<nav class="sens"');
+    expect(body).toContain('<a href="/a/al" class="on" aria-current="true">All <span class="count">4</span></a>');
+    expect(body).toContain('<a href="/a/al?sens=0">Safe <span class="count">1</span></a>');
+    expect(body).toContain('<a href="/a/al?sens=1">Suggestive+ <span class="count">3</span></a>');
+    expect(body).toContain('<a href="/a/al?sens=2">Nudity+ <span class="count">1</span></a>');
+    expect(order(body)).toEqual(['a.jpg', 'b.jpg', 'c.jpg', 'd.jpg', 'e.jpg']);
+  });
+
+  it('?sens=1 keeps level 1+ most suggestive first; ?sens=0 keeps safe ones; unscored are left out', async () => {
+    expect(order(await (await app().request('/a/al?sens=1', alice)).text())).toEqual(['c.jpg', 'd.jpg', 'b.jpg']);
+    expect(order(await (await app().request('/a/al?sens=3', alice)).text())).toEqual(['c.jpg']);
+    expect(order(await (await app().request('/a/al?sens=0', alice)).text())).toEqual(['a.jpg']);
+    expect(order(await (await app().request('/a/al?sens=9', alice)).text())).toHaveLength(5);
+  });
+
+  it('viewers who cannot manage the album see no chips and ?sens= is ignored', async () => {
+    const body = await (await app({ admin: false }).request('/a/al?sens=3', alice)).text();
+    expect(body).not.toContain('class="sens"');
+    expect(order(body)).toHaveLength(5);
+  });
+
+  it('no chips when moderation is off, or when the scores cannot be read', async () => {
+    expect(await (await app({ moderation: false }).request('/a/al', alice)).text()).not.toContain('class="sens"');
+    const { deps } = makeDeps({ images: ALBUMS, grants: ['al'] });
+    deps.policies = { get: async () => ({ admins: new Set(['alice@x.com']), users: new Map() }) };
+    deps.moderation = { moderations: async () => Promise.reject(new Error('s3 down')) };
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+    const res = await createApp(deps).request('/a/al?sens=1', alice);
+    expect(res.status).toBe(200);
+    expect(order(await res.text())).toHaveLength(5);
+  });
+
+  it('search: managers can filter hits, keeping the query in the chip links', async () => {
+    const { deps } = makeDeps({ images: ALBUMS, grants: ['al'] });
+    deps.policies = { get: async () => ({ admins: new Set(['alice@x.com']), users: new Map() }) };
+    deps.moderation = { moderations: async () => SCORES };
+    deps.search = {
+      search: async () => ['a.jpg', 'b.jpg', 'c.jpg'].map((file, i) => ({ album: 'al', file, caption: '', score: 1 - i / 10 })),
+    };
+    const body = await (await createApp(deps).request('/search?q=beach&sens=1', alice)).text();
+    expect(body).toContain('<a href="/search?q=beach">All <span class="count">3</span></a>');
+    expect(body).toContain('<a href="/search?q=beach&amp;sens=1" class="on" aria-current="true">');
+    expect(order(body)).toEqual(['b.jpg', 'c.jpg']);
+  });
+});

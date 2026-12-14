@@ -71,6 +71,14 @@ describe('loadConfig', () => {
     expect(loadConfig({ ...base, VOYAGE_API_KEY: 'v' }).ai).toBeUndefined();
     expect(loadConfig({ ...base, ANTHROPIC_API_KEY: '  ', VOYAGE_API_KEY: 'v' }).ai).toBeUndefined();
   });
+  it('turns moderation on only when MODERATION_ENABLED is true and ai is set', () => {
+    const ai = { ANTHROPIC_API_KEY: 'a', VOYAGE_API_KEY: 'v' };
+    expect(loadConfig({ ...base, ...ai, MODERATION_ENABLED: ' True ' }).moderation).toBe(true);
+    expect(loadConfig({ ...base, MODERATION_ENABLED: 'true' }).moderation).toBe(false);
+    expect(loadConfig({ ...base, ...ai, MODERATION_ENABLED: '1' }).moderation).toBe(false);
+    expect(loadConfig({ ...base, ...ai }).moderation).toBe(false);
+  });
+
   it('sets faces config only when FACES_ENABLED is true and ai is set', () => {
     const ai = { ANTHROPIC_API_KEY: 'a', VOYAGE_API_KEY: 'v' };
     expect(loadConfig({ ...base, ...ai, FACES_ENABLED: 'true' }).faces).toEqual({ collection: 'gallery-faces' });

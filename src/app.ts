@@ -4,12 +4,13 @@ import type { Config } from './config.js';
 import type { Storage } from './storage.js';
 import type { Processor } from './processor.js';
 import type { Policy } from './access.js';
-import { allowedAlbums, canView, isManager } from './access.js';
+import { allowedAlbums, canManage, canView, isManager } from './access.js';
 import { authMiddleware, type VerifyFn } from './auth.js';
 import { ancestorsOf, isAlbumName, isSafeName, isWithin, originalKey, splitKey, viewKey } from './keys.js';
 import { isJpeg } from './renditions.js';
-import { albumListPage, albumPage, notFoundPage, searchPage } from './views.js';
+import { albumListPage, albumPage, albumUrl, notFoundPage, searchPage, type SensitivityBar } from './views.js';
 import type { SearchHit, Searcher } from './ai/searcher.js';
+import type { AiIndex, Moderation } from './ai/index-store.js';
 import { adminRoutes, type AdminDeps } from './admin/routes.js';
 import type { FaceStore, Person } from './faces/face-store.js';
 import { peopleRoutes } from './faces/people-routes.js';
@@ -27,12 +28,32 @@ export interface Deps {
   search?: Pick<Searcher, 'search'>;
   /** Faces attach late (background setup): read per request; undefined while off. */
   faces?: () => { store: FaceStore } | undefined;
+  /** Sensitivity scores for the managers' filter; undefined when moderation is off. */
+  moderation?: Pick<AiIndex, 'moderations'>;
 }
 
 type Env = { Variables: { email: string } };
 
 const NO_STORE = 'private, no-store';
 const SEARCH_UNAVAILABLE = 'Search is unavailable right now, please try again.';
+
+/** `?sens=` value: 0 safe only, 1–3 that level or higher; anything else is no filter. */
+function parseSens(v: string | undefined): number | undefined {
+  return v !== undefined && /^[0-3]$/.test(v) ? Number(v) : undefined;
+}
+
+const matchesSens = (m: Moderation | undefined, sens: number): boolean =>
+  m !== undefined && (sens === 0 ? m.level === 0 : m.level >= sens);
+
+/** Per-level counts of the scored keys. */
+function countLevels(keys: Iterable<string>, scores: ReadonlyMap<string, Moderation>): SensitivityBar['counts'] {
+  const counts: SensitivityBar['counts'] = [0, 0, 0, 0];
+  for (const k of keys) {
+    const m = scores.get(k);
+    if (m) counts[m.level]++;
+  }
+  return counts;
+}
 
 export function createApp(deps: Deps): Hono<Env> {
   const { cfg, storage, policies, thumbnailer, processor } = deps;
@@ -156,13 +177,38 @@ export function createApp(deps: Deps): Hono<Env> {
       }
       const hits = await searcher.search(query, candidates);
       // Never trust the searcher to stay inside the candidates: only granted photos are rendered.
-      const visible = hits.filter((h) => candidates.has(`${h.album}/${h.file}`));
-      return c.html(searchPage(email, query, visible, admin));
+      let visible = hits.filter((h) => candidates.has(`${h.album}/${h.file}`));
+      let bar: SensitivityBar | undefined;
+      const scores = admin ? await sensitivityScores() : undefined;
+      if (scores) {
+        // Scores are shown only for photos in albums this user manages.
+        const managed = visible.filter((h) => canManage(policy, email, h.album, cfg.adminEmails));
+        const current = parseSens(c.req.query('sens'));
+        const q = `/search?q=${encodeURIComponent(query)}`;
+        bar = {
+          current,
+          counts: countLevels(managed.map((h) => `${h.album}/${h.file}`), scores),
+          href: (level) => (level === undefined ? q : `${q}&sens=${level}`),
+        };
+        if (current !== undefined) visible = managed.filter((h) => matchesSens(scores.get(`${h.album}/${h.file}`), current));
+      }
+      return c.html(searchPage(email, query, visible, admin, undefined, [], bar));
     } catch (err) {
       console.error(`search failed for ${JSON.stringify(query)}`, err);
       return c.html(searchPage(email, query, [], admin, SEARCH_UNAVAILABLE));
     }
   });
+
+  /** Sensitivity scores, or undefined when moderation is off or the index cannot be read (logged). */
+  async function sensitivityScores(): Promise<ReadonlyMap<string, Moderation> | undefined> {
+    if (!deps.moderation) return undefined;
+    try {
+      return await deps.moderation.moderations();
+    } catch (err) {
+      console.error('sensitivity scores unavailable', err);
+      return undefined;
+    }
+  }
 
   /** Sub-albums of `album` (all viewable once `album` is), parents before children. */
   const subAlbumsOf = async (album: string): Promise<string[]> =>
@@ -202,7 +248,31 @@ export function createApp(deps: Deps): Hono<Env> {
         console.error(`person filter failed for ${album}`, err);
       }
     }
-    return c.html(albumPage(c.var.email, album, shown, admin, people, filter, nav));
+    let bar: SensitivityBar | undefined;
+    const scores = canManage(policy, c.var.email, album, cfg.adminEmails) ? await sensitivityScores() : undefined;
+    if (scores) {
+      const keyOf = (f: string) => `${album}/${f}`;
+      const current = parseSens(c.req.query('sens'));
+      const base = albumUrl('a', album);
+      const personQ = filter ? `person=${encodeURIComponent(filter.personId)}` : '';
+      bar = {
+        current,
+        counts: countLevels(shown.map(keyOf), scores),
+        href: (level) => {
+          const q = [personQ, level === undefined ? '' : `sens=${level}`].filter(Boolean).join('&');
+          return q ? `${base}?${q}` : base;
+        },
+      };
+      if (current !== undefined) {
+        shown = shown.filter((f) => matchesSens(scores.get(keyOf(f)), current));
+        // Most suggestive first: by level, then by Rekognition's confidence.
+        if (current > 0) {
+          const rank = (f: string) => scores.get(keyOf(f))!;
+          shown = [...shown].sort((a, b) => rank(b).level - rank(a).level || rank(b).score - rank(a).score);
+        }
+      }
+    }
+    return c.html(albumPage(c.var.email, album, shown, admin, people, filter, nav, bar));
   });
 
   // First own photo, else the first photo of a sub-album (depth-first).

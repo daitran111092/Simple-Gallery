@@ -12,6 +12,8 @@ export interface Config {
   ai?: { anthropicApiKey: string; voyageApiKey: string; captionModel: string };
   /** Face recognition (Rekognition); only with `ai`. */
   faces?: { collection: string };
+  /** Sensitivity scoring (Rekognition DetectModerationLabels); only with `ai`. */
+  moderation?: boolean;
 }
 
 export function loadConfig(env: Record<string, string | undefined>): Config {
@@ -51,6 +53,8 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
       ? { collection: env.FACES_COLLECTION?.trim() || 'gallery-faces' }
       : undefined;
 
+  const moderation = !!ai && env.MODERATION_ENABLED?.trim().toLowerCase() === 'true';
+
   return {
     awsRegion: env.AWS_REGION?.trim() || 'us-east-1',
     bucket,
@@ -67,5 +71,6 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
     port,
     ai,
     faces,
+    moderation,
   };
 }

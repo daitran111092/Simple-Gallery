@@ -1,6 +1,7 @@
 import { html } from 'hono/html';
 import type { HtmlEscapedString } from 'hono/utils/html';
 import { albumLabel, albumUrl, layout } from '../views.js';
+import type { AnalyzeStep, MissingCounts } from '../ai/analyzer.js';
 
 const lastSegment = (album: string): string => album.slice(album.lastIndexOf('/') + 1);
 
@@ -54,6 +55,20 @@ ${creators.map(
   return layout('Manage albums', email, body, ADMIN_LAYOUT);
 }
 
+const STEP_LABEL: Record<AnalyzeStep, { count: string; button: string }> = {
+  caption: { count: 'content', button: 'Content only' },
+  faces: { count: 'faces', button: 'Faces only' },
+  moderation: { count: 'moderation', button: 'Moderation only' },
+};
+
+/** "N photos not fully analyzed yet: content 1 · faces 0 · …", Analyze all, then one button per step that is on. */
+function analyzeRow(counts: MissingCounts, steps: AnalyzeStep[], off: ReturnType<typeof html> | string) {
+  const perStep = steps.map((s) => `${STEP_LABEL[s].count} ${counts[s]}`).join(' · ');
+  return html`<p class="pending analyze-row"><span>${plural(counts.any, 'photo')} not fully analyzed yet: ${perStep}</span> <button type="button" id="analyze-pending" class="analyze" data-only=""${off}>Analyze all</button>${steps.map(
+    (s) => html` <button type="button" class="analyze" data-only="${s}"${counts[s] === 0 ? html` disabled` : off}>${STEP_LABEL[s].button}</button>`,
+  )}</p>`;
+}
+
 export function adminAlbumPage(
   email: string,
   album: string,
@@ -61,7 +76,7 @@ export function adminAlbumPage(
   files: string[],
   banner: string | null,
   pending: number,
-  unanalyzed: number | 'unavailable' = 0,
+  unanalyzed: { counts: MissingCounts; steps: AnalyzeStep[] } | 'unavailable' | undefined = undefined,
   tree: { inherited: { email: string; from: string }[]; subAlbums: string[] } = { inherited: [], subAlbums: [] },
 ): HtmlEscapedString {
   const off = banner === null ? '' : html` disabled`;
@@ -119,8 +134,8 @@ ${pending === 0
   : html`<p class="pending"><span>${plural(pending, 'photo')} not processed yet</span> <button type="button" id="process-pending"${off}>Process now</button></p>`}
 ${unanalyzed === 'unavailable'
   ? html`<p class="pending"><span>Analysis status unavailable</span></p>`
-  : unanalyzed > 0
-  ? html`<p class="pending"><span>${plural(unanalyzed, 'photo')} not fully analyzed yet (caption or faces)</span> <button type="button" id="analyze-pending"${off}>Analyze now</button></p>`
+  : unanalyzed && unanalyzed.counts.any > 0
+  ? analyzeRow(unanalyzed.counts, unanalyzed.steps, off)
   : ''}
 ${files.length === 0
   ? html`<p class="empty">No photos yet.</p>`

@@ -480,3 +480,75 @@ describe('Analyzer moderation step', () => {
     expect(await analyzer.isComplete('al', 'x.jpg')).toBe(true);
   });
 });
+
+describe('Analyzer step selection (only)', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  /** Caption, faces and moderation all on. */
+  async function setupAll(files: Record<string, Buffer> = {}, concurrency?: number) {
+    const base = await setupFaces(files, concurrency);
+    const moderator = { moderate: vi.fn(async (_img: Buffer) => ({ level: 0 as const, score: 0, labels: [] })) };
+    const analyzer = new Analyzer({ ...base, cfg, concurrency, moderator, faces: { recognizer: base.recognizer, store: base.store } });
+    return { ...base, moderator, analyzer };
+  }
+
+  it('enabledSteps lists the steps that are on', async () => {
+    expect((await setup()).analyzer.enabledSteps()).toEqual(['caption']);
+    expect((await setupFaces()).analyzer.enabledSteps()).toEqual(['caption', 'faces']);
+    expect((await setupAll()).analyzer.enabledSteps()).toEqual(['caption', 'faces', 'moderation']);
+  });
+
+  it('missing with only counts just that step', async () => {
+    const s = await setupAll();
+    s.index.upsert('al', 'a.jpg', { caption: 'c', tags: [], embedding: vec([1]) }); // a: faces + moderation missing
+    s.store.recordPhoto('al', 'b.jpg', []); // b: caption + moderation missing
+    expect(await s.analyzer.missing('al', ['a.jpg', 'b.jpg'], { only: 'caption' })).toEqual(['b.jpg']);
+    expect(await s.analyzer.missing('al', ['a.jpg', 'b.jpg'], { only: 'faces' })).toEqual(['a.jpg']);
+    expect(await s.analyzer.missing('al', ['a.jpg', 'b.jpg'], { only: 'moderation' })).toEqual(['a.jpg', 'b.jpg']);
+  });
+
+  it('missingCounts gives the photos missing any step and each step', async () => {
+    const s = await setupAll();
+    s.index.upsert('al', 'a.jpg', { caption: 'c', tags: [], embedding: vec([1]) });
+    s.store.recordPhoto('al', 'b.jpg', []);
+    expect(await s.analyzer.missingCounts('al', ['a.jpg', 'b.jpg', 'c.jpg', 'n.txt'])).toEqual({
+      any: 3, caption: 2, faces: 2, moderation: 3,
+    });
+  });
+
+  it('analyzeStored with only runs just that step', async () => {
+    const s = await setupAll({ '_views/al/a.jpg': await jpeg() });
+    expect(await s.analyzer.analyzeStored('al', 'a.jpg', { only: 'moderation' })).toBe('ok');
+    expect(s.moderator.moderate).toHaveBeenCalledTimes(1);
+    expect(s.captioner.caption).not.toHaveBeenCalled();
+    expect(s.recognizer.recognize).not.toHaveBeenCalled();
+    expect(await s.analyzer.analyzeStored('al', 'a.jpg', { only: 'moderation' })).toBe('skipped');
+  });
+
+  it('enqueue with only runs just that step; the same request again is deduped', async () => {
+    const s = await setupAll({ '_views/al/a.jpg': await jpeg() });
+    const flush = vi.spyOn(s.index, 'flush');
+    expect(s.analyzer.enqueue('al', ['a.jpg'], 'faces')).toBe(1);
+    expect(s.analyzer.enqueue('al', ['a.jpg'], 'faces')).toBe(0);
+    await vi.waitFor(() => expect(flush).toHaveBeenCalled());
+    expect(s.recognizer.recognize).toHaveBeenCalledTimes(1);
+    expect(s.captioner.caption).not.toHaveBeenCalled();
+    expect(s.moderator.moderate).not.toHaveBeenCalled();
+  });
+
+  it('a photo still waiting in the queue takes on the steps of a later request', async () => {
+    // concurrency 1: b.jpg waits behind a.jpg, so the second request reaches it before it starts.
+    const s = await setupAll({ '_views/al/a.jpg': await jpeg(), '_views/al/b.jpg': await jpeg() }, 1);
+    const flush = vi.spyOn(s.index, 'flush');
+    expect(s.analyzer.enqueue('al', ['a.jpg', 'b.jpg'], 'moderation')).toBe(2);
+    expect(s.analyzer.enqueue('al', ['b.jpg'], 'caption')).toBe(1);
+    expect(s.analyzer.enqueue('al', ['b.jpg'])).toBe(1); // all steps: widens it again
+    expect(s.analyzer.enqueue('al', ['b.jpg'], 'faces')).toBe(0); // already covered
+    await vi.waitFor(() => expect(flush).toHaveBeenCalled());
+    expect(s.moderator.moderate).toHaveBeenCalledTimes(2);
+    expect(s.captioner.caption).toHaveBeenCalledTimes(1);
+    expect(s.recognizer.recognize).toHaveBeenCalledTimes(1);
+    expect(await s.analyzer.isComplete('al', 'b.jpg')).toBe(true);
+    expect(await s.analyzer.isComplete('al', 'a.jpg')).toBe(false);
+  });
+});

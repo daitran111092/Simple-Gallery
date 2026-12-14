@@ -31,9 +31,19 @@ export type AnalyzerDeps = {
  * Which steps count as missing: by default those with neither a result nor a failure recorded;
  * `retryFailed` adds failed ones; `force` re-runs the caption and moderation steps even when done (never a done face step).
  */
-export type MissingOptions = { retryFailed?: boolean; force?: boolean };
+export type MissingOptions = { retryFailed?: boolean; force?: boolean; only?: AnalyzeStep };
 
-type Steps = { caption: boolean; faces: boolean; moderation: boolean };
+/** caption = caption + embedding (the photo's content), faces = face recognition, moderation = sensitivity score. */
+export type AnalyzeStep = 'caption' | 'faces' | 'moderation';
+export const ANALYZE_STEPS: readonly AnalyzeStep[] = ['caption', 'faces', 'moderation'];
+
+type Steps = Record<AnalyzeStep, boolean>;
+
+/** Photos missing at least one step, and per step. */
+export type MissingCounts = { any: number } & Record<AnalyzeStep, number>;
+
+/** Queued photo: the steps asked for (all when undefined) until it starts. */
+type QueuedPhoto = { only: Set<AnalyzeStep> | undefined; started: boolean };
 
 const anyStep = (s: Steps): boolean => s.caption || s.faces || s.moderation;
 
@@ -65,7 +75,7 @@ export function parseAiIndexArgs(argv: readonly string[]): { album: string | und
 export class Analyzer {
   private readonly limit: ReturnType<typeof pLimit>;
   /** `album/file` queued or in flight. */
-  private readonly queued = new Set<string>();
+  private readonly queued = new Map<string, QueuedPhoto>();
   private faces: AnalyzerFaces | undefined;
 
   constructor(private readonly deps: AnalyzerDeps) {
@@ -81,6 +91,11 @@ export class Analyzer {
     this.faces = faces;
   }
 
+  /** Steps that are on (faces once attached, moderation with a moderator). */
+  enabledSteps(): AnalyzeStep[] {
+    return ANALYZE_STEPS.filter((s) => s === 'caption' || (s === 'faces' ? !!this.faces : !!this.deps.moderator));
+  }
+
   /**
    * Runs the missing steps (see MissingOptions) on a local or fetched image. 'ok' when every step that ran
    * succeeded (also when none ran), 'failed' when a step recorded a failure; other errors are rethrown
@@ -91,9 +106,14 @@ export class Analyzer {
   }
 
   /** Server source: JPG → ensureView then the view; other formats → the original. Never reads a JPG original. */
-  async analyzeStored(album: string, file: string, opts: MissingOptions = {}): Promise<'ok' | 'failed' | 'skipped'> {
+  async analyzeStored(
+    album: string,
+    file: string,
+    opts: MissingOptions & { steps?: ReadonlySet<AnalyzeStep> } = {},
+  ): Promise<'ok' | 'failed' | 'skipped'> {
     const { storage, processor, cfg } = this.deps;
     const steps = await this.steps(album, file, opts);
+    if (opts.steps) for (const step of ANALYZE_STEPS) steps[step] &&= opts.steps.has(step);
     if (!anyStep(steps)) return 'skipped';
     let key: string;
     if (isJpeg(file)) {
@@ -122,21 +142,49 @@ export class Analyzer {
     return out;
   }
 
+  /** How many image files of the album (given list) miss any step, and each step (see MissingOptions). */
+  async missingCounts(album: string, files: string[], opts: Omit<MissingOptions, 'only'> = {}): Promise<MissingCounts> {
+    const counts: MissingCounts = { any: 0, caption: 0, faces: 0, moderation: 0 };
+    const faceStore = { broken: false };
+    for (const file of files) {
+      if (!isImageFile(file)) continue;
+      const steps = await this.steps(album, file, opts, faceStore);
+      if (anyStep(steps)) counts.any++;
+      for (const step of ANALYZE_STEPS) if (steps[step]) counts[step]++;
+    }
+    return counts;
+  }
+
   /** True when no step is missing (a recorded failure counts as done). */
   async isComplete(album: string, file: string): Promise<boolean> {
     return !anyStep(await this.steps(album, file, {}));
   }
 
-  /** Fire-and-forget, deduped; flushes the index and face store when the queue drains; never throws. Returns number queued. */
-  enqueue(album: string, files: string[]): number {
+  /**
+   * Fire-and-forget; flushes the index and face store when the queue drains; never throws. `only` limits the run
+   * to one step (missing ones only, as usual). A photo already waiting takes on the steps of a later request;
+   * one already running is left alone. Returns how many photos were queued or widened.
+   */
+  enqueue(album: string, files: string[], only?: AnalyzeStep): number {
     let n = 0;
     for (const file of files) {
       if (!isSafeName(album) || !isSafeName(file) || !isImageFile(file)) continue;
       const id = `${album}/${file}`;
-      if (this.queued.has(id)) continue;
-      this.queued.add(id);
+      const waiting = this.queued.get(id);
+      if (waiting) {
+        if (waiting.started || !waiting.only || (only && waiting.only.has(only))) continue;
+        if (only) waiting.only.add(only);
+        else waiting.only = undefined;
+        n++;
+        continue;
+      }
+      const entry: QueuedPhoto = { only: only ? new Set([only]) : undefined, started: false };
+      this.queued.set(id, entry);
       n++;
-      void this.limit(() => this.analyzeStored(album, file))
+      void this.limit(() => {
+        entry.started = true;
+        return this.analyzeStored(album, file, entry.only ? { steps: entry.only } : {});
+      })
         .catch((err) => console.error(`analyze: failed for ${id}:`, err))
         .finally(() => {
           this.queued.delete(id);
@@ -155,6 +203,17 @@ export class Analyzer {
     file: string,
     opts: MissingOptions,
     faceStore: { broken: boolean } = { broken: false },
+  ): Promise<Steps> {
+    const steps = await this.allSteps(album, file, opts, faceStore);
+    if (opts.only) for (const step of ANALYZE_STEPS) steps[step] &&= step === opts.only;
+    return steps;
+  }
+
+  private async allSteps(
+    album: string,
+    file: string,
+    opts: MissingOptions,
+    faceStore: { broken: boolean },
   ): Promise<Steps> {
     const { index, moderator } = this.deps;
     const caption = !!opts.force || pending(await index.status(album, file), opts.retryFailed);

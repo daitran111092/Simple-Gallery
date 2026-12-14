@@ -2,7 +2,7 @@ import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import type { Config } from '../config.js';
 import type { Storage } from '../storage.js';
 import type { Processor } from '../processor.js';
-import type { Analyzer } from '../ai/analyzer.js';
+import type { AnalyzeStep, Analyzer, MissingCounts } from '../ai/analyzer.js';
 import type { AiIndex } from '../ai/index-store.js';
 import type { FaceStore } from '../faces/face-store.js';
 import type { FaceRecognizer } from '../faces/recognizer.js';
@@ -47,7 +47,7 @@ export interface AdminDeps {
   editor: { update(m: (p: Policy) => Policy): Promise<EditResult> };
   processor: Pick<Processor, 'enqueue' | 'pending' | 'forget'>;
   /** Present only when AI search is configured. */
-  ai?: { analyzer: Pick<Analyzer, 'missing' | 'enqueue'>; index: Pick<AiIndex, 'remove' | 'flush'> };
+  ai?: { analyzer: Pick<Analyzer, 'missing' | 'missingCounts' | 'enabledSteps' | 'enqueue'>; index: Pick<AiIndex, 'remove' | 'flush'> };
   /**
    * Late-bound: faces attach in the background after the server starts, so this is read per request
    * (undefined while not attached or when faces are off).
@@ -247,12 +247,12 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     const subAlbums = (await storage.listAlbums()).filter((a) => a !== album && isWithin(a, album));
     const files = await storage.listImages(album);
     const pending = (await processor.pending(album)).length;
-    // Photos with a caption or face step still missing. The album page is where photos are deleted and
+    // Photos with a step still missing, overall and per step. The album page is where photos are deleted and
     // viewers managed: a broken AI index or face store must not 500 it.
-    let unanalyzed: number | 'unavailable' = 0;
+    let unanalyzed: { counts: MissingCounts; steps: AnalyzeStep[] } | 'unavailable' | undefined;
     if (ai) {
       try {
-        unanalyzed = (await ai.analyzer.missing(album, files)).length;
+        unanalyzed = { counts: await ai.analyzer.missingCounts(album, files), steps: ai.analyzer.enabledSteps() };
       } catch (err) {
         console.error(`AI index / face store unavailable for album ${album}`, err);
         unanalyzed = 'unavailable';
@@ -425,13 +425,20 @@ export function adminRoutes(deps: AdminDeps): Hono<Env> {
     return c.json({ queued: processor.enqueue(album, files) }, 202);
   });
 
-  // Queues captioning + embedding of photos missing from the AI index; 404 when AI search is off.
+  // Queues the photos with a missing step: every step, or `{ only: step }` for one; 404 when AI search is off.
   app.post('/api/albums/:album/analyze', async (c) => {
     if (!ai) return c.json({ error: 'Not found' }, 404);
     const album = c.req.param('album');
     if (!(await adminAlbum(c, album))) return albumNotFound(c);
-    const files = await ai.analyzer.missing(album, await storage.listImagesFresh(album));
-    return c.json({ queued: ai.analyzer.enqueue(album, files) }, 202);
+    const body: unknown = await c.req.json().catch(() => null);
+    const raw = body && typeof body === 'object' ? (body as { only?: unknown }).only : undefined;
+    let only: AnalyzeStep | undefined;
+    if (raw !== undefined && raw !== null && raw !== '') {
+      only = ai.analyzer.enabledSteps().find((s) => s === raw);
+      if (!only) return c.json({ error: 'Unknown or disabled analysis step' }, 400);
+    }
+    const files = await ai.analyzer.missing(album, await storage.listImagesFresh(album), only ? { only } : {});
+    return c.json({ queued: ai.analyzer.enqueue(album, files, only) }, 202);
   });
 
   app.post('/api/albums/:album/refresh', async (c) => {

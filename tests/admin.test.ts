@@ -36,6 +36,8 @@ function makeDeps(
     missing?: string[];
     flushRejects?: boolean;
     missingRejects?: boolean;
+    counts?: { any: number; caption: number; faces: number; moderation: number };
+    steps?: ('caption' | 'faces' | 'moderation')[];
     faces?: boolean;
     deleteFacesRejects?: boolean;
     images?: Record<string, string[]>;
@@ -91,7 +93,12 @@ function makeDeps(
       if (opts.missingRejects) throw new Error('index boom');
       return opts.missing ?? [];
     }),
-    aiEnqueue: vi.fn((_album: string, files: string[]) => files.length),
+    missingCounts: vi.fn(async (_album: string, _files: string[]) => {
+      if (opts.missingRejects) throw new Error('index boom');
+      return opts.counts ?? { any: 0, caption: 0, faces: 0, moderation: 0 };
+    }),
+    enabledSteps: vi.fn(() => opts.steps ?? ['caption', 'faces', 'moderation']),
+    aiEnqueue: vi.fn((_album: string, files: string[], _only?: string) => files.length),
     remove: vi.fn((_album: string, _file?: string) => {
       log.push('remove');
     }),
@@ -154,7 +161,12 @@ function makeDeps(
       ...(opts.ai
         ? {
             ai: {
-              analyzer: { missing: spies.missing, enqueue: spies.aiEnqueue },
+              analyzer: {
+                missing: spies.missing,
+                missingCounts: spies.missingCounts,
+                enabledSteps: spies.enabledSteps,
+                enqueue: spies.aiEnqueue,
+              },
               index: { remove: spies.remove, flush: spies.flush },
             },
           }
@@ -495,12 +507,26 @@ describe('GET /admin/a/:album pending', () => {
 });
 
 describe('GET /admin/a/:album unanalyzed', () => {
-  it('shows the unanalyzed count and analyze button', async () => {
-    const { deps, spies } = makeDeps({ ai: true, missing: ['a.jpg', 'b.png', 'c.jpg'] });
+  it('shows the counts per step, Analyze all and one button per step (disabled when nothing is missing)', async () => {
+    const { deps, spies } = makeDeps({ ai: true, counts: { any: 3, caption: 1, faces: 0, moderation: 3 } });
     const body = await (await createApp(deps).request('/admin/a/al', { headers: hdr('t-admin') })).text();
-    expect(body).toContain('3 photos not fully analyzed yet (caption or faces)');
-    expect(body).toContain('id="analyze-pending"');
-    expect(spies.missing).toHaveBeenCalledWith('al', ['a.jpg', 'b.png']);
+    expect(body).toContain('3 photos not fully analyzed yet');
+    expect(body).toContain('content 1 · faces 0 · moderation 3');
+    expect(body).toMatch(/<button type="button" id="analyze-pending" class="analyze" data-only="">Analyze all<\/button>/);
+    expect(body).toMatch(/<button type="button" class="analyze" data-only="caption">Content only<\/button>/);
+    expect(body).toMatch(/<button type="button" class="analyze" data-only="faces" disabled>Faces only<\/button>/);
+    expect(body).toMatch(/<button type="button" class="analyze" data-only="moderation">Moderation only<\/button>/);
+    expect(spies.missingCounts).toHaveBeenCalledWith('al', ['a.jpg', 'b.png']);
+  });
+
+  it('only shows the steps that are on', async () => {
+    const { deps } = makeDeps({ ai: true, steps: ['caption'], counts: { any: 2, caption: 2, faces: 0, moderation: 0 } });
+    const body = await (await createApp(deps).request('/admin/a/al', { headers: hdr('t-admin') })).text();
+    expect(body).toContain('content 2');
+    expect(body).not.toContain('moderation 0');
+    expect(body).toContain('data-only="caption"');
+    expect(body).not.toContain('data-only="faces"');
+    expect(body).not.toContain('data-only="moderation"');
   });
 
   it('shows nothing when ai is off', async () => {
@@ -534,9 +560,27 @@ describe('POST analyze', () => {
     const res = await createApp(deps).request('/admin/api/albums/al/analyze', post('t-admin', {}));
     expect(res.status).toBe(202);
     expect(await res.json()).toEqual({ queued: 1 });
-    expect(spies.missing).toHaveBeenCalledWith('al', ['a.jpg', 'b.png']);
-    expect(spies.aiEnqueue).toHaveBeenCalledWith('al', ['b.png']);
+    expect(spies.missing).toHaveBeenCalledWith('al', ['a.jpg', 'b.png'], {});
+    expect(spies.aiEnqueue).toHaveBeenCalledWith('al', ['b.png'], undefined);
   });
+
+  it('only: enqueues the photos missing that step, for that step only', async () => {
+    const { deps, spies } = makeDeps({ ai: true, missing: ['a.jpg'] });
+    const res = await createApp(deps).request('/admin/api/albums/al/analyze', post('t-admin', { only: 'moderation' }));
+    expect(res.status).toBe(202);
+    expect(spies.missing).toHaveBeenCalledWith('al', ['a.jpg', 'b.png'], { only: 'moderation' });
+    expect(spies.aiEnqueue).toHaveBeenCalledWith('al', ['a.jpg'], 'moderation');
+  });
+
+  it.each([['unknown step', 'colors'], ['a step that is off', 'faces'], ['not a string', 3]])(
+    'only = %s → 400, nothing queued',
+    async (_label, only) => {
+      const { deps, spies } = makeDeps({ ai: true, steps: ['caption', 'moderation'], missing: ['a.jpg'] });
+      const res = await createApp(deps).request('/admin/api/albums/al/analyze', post('t-admin', { only }));
+      expect(res.status).toBe(400);
+      expect(spies.aiEnqueue).not.toHaveBeenCalled();
+    },
+  );
 
   it('ai undefined → 404', async () => {
     const res = await createApp(makeDeps().deps).request('/admin/api/albums/al/analyze', post('t-admin', {}));

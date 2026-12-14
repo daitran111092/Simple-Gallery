@@ -13,6 +13,7 @@ import { Analyzer } from '../src/ai/analyzer.js';
 import { createCaptioner } from '../src/ai/captioner.js';
 import { Embedder } from '../src/ai/embedder.js';
 import { AiIndex } from '../src/ai/index-store.js';
+import { createModerator } from '../src/ai/moderator.js';
 import { clearFacesOf, createFaces, flushAll } from '../src/faces/setup.js';
 
 // --no-analyze (or `npm run import:no-ai`): upload only; analyze later from the admin page or `npm run ai-index`.
@@ -49,6 +50,7 @@ if (noAnalyze) {
     processor: { ensureView: async () => false },
     cfg,
     faces,
+    moderator: createModerator(cfg),
   });
   analyze = {
     has: (a, f) => analyzer.isComplete(a, f),

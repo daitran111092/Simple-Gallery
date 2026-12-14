@@ -22,6 +22,7 @@ Gallery ảnh riêng tư lấy ảnh từ S3. Server Node 22 + TypeScript (Hono,
 | `VOYAGE_API_KEY` | không | Voyage AI tạo embedding từ mô tả để tìm kiếm. Thiếu một trong hai key thì tính năng AI tắt |
 | `AI_CAPTION_MODEL` | không | Model viết mô tả, mặc định `claude-haiku-5-5` |
 | `FACES_ENABLED` | không | `true` để nhận diện khuôn mặt (Amazon Rekognition). Cần cả hai key AI ở trên. Xem [Nhận diện khuôn mặt](#nhận-diện-khuôn-mặt) |
+| `MODERATION_ENABLED` | không | `true` để chấm mức gợi cảm của ảnh (Rekognition `DetectModerationLabels`) cho bộ lọc của người quản lý. Cần cả hai key AI ở trên. Xem [Lọc mức nhạy cảm](#lọc-mức-nhạy-cảm) |
 | `FACES_COLLECTION` | không | Tên Rekognition collection, mặc định `gallery-faces`; app tự tạo nếu chưa có |
 
 ## Cấu trúc trên S3
@@ -270,6 +271,24 @@ IAM policy `gallery-app-rekognition` (gắn cho IAM user của app):
 - Chi phí: khoảng 0,001 USD cho mỗi lần gọi IndexFaces/SearchFaces, tổng khoảng 7-8 USD cho 3000 ảnh. Kiểm tra lại trên trang giá AWS Rekognition vì giá có thể đổi.
 - Quyền riêng tư: vector khuôn mặt được giữ lâu dài trong Rekognition collection của tài khoản AWS của chủ. Muốn xóa hoàn toàn: xóa collection, `_ai/faces.json` và thư mục `_faces/` trên S3. Việc kiểm tra "hai người cùng xuất hiện trong một ảnh" (khi gộp) xét ảnh ở **mọi** album, nên có thể cho người đặt tên biết hai người trong album của họ từng xuất hiện cùng nhau ở một album khác (không lộ tên hay ảnh nào).
 - Tài khoản AWS mới có giới hạn tốc độ Rekognition thấp; app gọi tuần tự và tự thử lại khi bị giới hạn nên có thể chậm.
+
+## Lọc mức nhạy cảm
+
+Bật bằng `MODERATION_ENABLED=true` (cùng `ANTHROPIC_API_KEY` và `VOYAGE_API_KEY`). Mỗi ảnh được gửi một lần tới Rekognition `DetectModerationLabels` và nhận một mức:
+
+| Mức | Chip | Ví dụ nhãn Rekognition |
+|---|---|---|
+| 0 | Safe | không có nhãn nào bên dưới |
+| 1 | Suggestive | Swimwear or Underwear, Revealing Clothes |
+| 2 | Nudity | Non-Explicit Nudity, Implied Nudity, Kissing on the Lips |
+| 3 | Explicit | Explicit Nudity, Explicit Sexual Activity |
+
+- Chỉ người quản lý album (admin, hoặc creator với album của mình) thấy hàng chip `All · Safe · Suggestive+ · Nudity+ · Explicit` trên trang album và trang tìm kiếm. Viewer không thấy gì khác.
+- `?sens=0` chỉ giữ ảnh an toàn. `?sens=1..3` giữ ảnh từ mức đó trở lên, xếp ảnh gợi cảm nhất lên đầu (theo mức, rồi theo độ tin cậy). Ảnh chưa được chấm không hiện khi đang lọc.
+- Điểm nằm trong `_ai/index.json` (`moderation`). Xóa ảnh hay album thì điểm cũng bị xóa theo.
+- Ảnh cũ: bấm **Analyze now** trong trang quản lý, hoặc chạy `npm run ai-index`. `--force` chấm lại cả điểm; `--retry-failed` thử lại các ảnh lỗi.
+- IAM: thêm `"rekognition:DetectModerationLabels"` vào policy `gallery-app-rekognition` ở trên.
+- Chi phí: khoảng 0,001 USD mỗi ảnh. Kiểm tra lại trên trang giá AWS Rekognition.
 
 ## Docker
 

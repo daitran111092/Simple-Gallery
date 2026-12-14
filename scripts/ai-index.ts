@@ -1,11 +1,12 @@
 // Caption + embed photos already in S3 that the AI search index does not know yet (all albums or one), and
-// with FACES_ENABLED=true recognize faces of photos the face store does not know yet.
+// with FACES_ENABLED=true recognize faces of photos the face store does not know yet, and with
+// MODERATION_ENABLED=true score how suggestive the photos without a score are.
 // Usage: node --env-file=.env --import tsx scripts/ai-index.ts [album] [--retry-failed] [--force]
 //   (or `npm run ai-index -- [album] [--retry-failed] [--force]`; needs S3_BUCKET, ANTHROPIC_API_KEY,
 //   VOYAGE_API_KEY, optional S3_ROOT_PREFIX/AWS_REGION/AI_CAPTION_MODEL, plus AWS credentials)
 // JPGs are analyzed from their 2560px view (generated from the original if missing), other formats
 // from the original. Safe to re-run: analyzed or already-failed steps are skipped, unless
-// --retry-failed (redo steps that failed) or --force (redo every caption; faces already recognized are kept).
+// --retry-failed (redo steps that failed) or --force (redo every caption and score; faces already recognized are kept).
 // Exit codes: 0 ok, 1 some analyses or the final flush failed, 2 bad usage / config / listing error.
 import { S3Client } from '@aws-sdk/client-s3';
 import pLimit from 'p-limit';
@@ -16,6 +17,7 @@ import { Analyzer, parseAiIndexArgs } from '../src/ai/analyzer.js';
 import { createCaptioner } from '../src/ai/captioner.js';
 import { Embedder } from '../src/ai/embedder.js';
 import { AiIndex } from '../src/ai/index-store.js';
+import { createModerator } from '../src/ai/moderator.js';
 import { createFaces, flushAll } from '../src/faces/setup.js';
 
 let args: ReturnType<typeof parseAiIndexArgs>;
@@ -57,6 +59,7 @@ const analyzer = new Analyzer({
   cfg,
   concurrency: CONCURRENCY,
   faces,
+  moderator: createModerator(cfg),
 });
 
 const limit = pLimit(CONCURRENCY);

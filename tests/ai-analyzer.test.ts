@@ -415,3 +415,68 @@ describe('parseAiIndexArgs', () => {
     expect(() => parseAiIndexArgs(['a', 'b'])).toThrow(/one album/);
   });
 });
+
+describe('Analyzer moderation step', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  async function setupModeration(files: Record<string, Buffer> = {}) {
+    const base = await setup(files);
+    const moderator = { moderate: vi.fn(async (_img: Buffer) => ({ level: 1 as const, score: 90, labels: [{ name: 'Suggestive', confidence: 90 }] })) };
+    const analyzer = new Analyzer({ ...base, cfg, moderator });
+    return { ...base, moderator, analyzer };
+  }
+
+  it('scores a 1920px JPEG made from the view and records it', async () => {
+    const big = await sharp({ create: { width: 4000, height: 3000, channels: 3, background: 'red' } }).jpeg().toBuffer();
+    const { analyzer, moderator, index } = await setupModeration({ '_views/al/x.jpg': big });
+    expect(await analyzer.analyzeStored('al', 'x.jpg')).toBe('ok');
+    const input = moderator.moderate.mock.calls[0]![0];
+    expect((await sharp(input).metadata()).width).toBe(1920);
+    expect((await index.moderations()).get('al/x.jpg')).toMatchObject({ level: 1, score: 90 });
+  });
+
+  it('caption done, moderation missing → only moderation runs; both done → nothing runs', async () => {
+    const img = await jpeg();
+    const { analyzer, moderator, captioner, index } = await setupModeration({ '_views/al/x.jpg': img });
+    index.upsert('al', 'x.jpg', { caption: 'c', tags: [], embedding: vec([1]) });
+    expect(await analyzer.missing('al', ['x.jpg'])).toEqual(['x.jpg']);
+    expect(await analyzer.isComplete('al', 'x.jpg')).toBe(false);
+    expect(await analyzer.analyzeStored('al', 'x.jpg')).toBe('ok');
+    expect(captioner.caption).not.toHaveBeenCalled();
+    expect(moderator.moderate).toHaveBeenCalledTimes(1);
+    expect(await analyzer.isComplete('al', 'x.jpg')).toBe(true);
+    expect(await analyzer.analyzeStored('al', 'x.jpg')).toBe('skipped');
+  });
+
+  it.each(['InvalidImageFormatException', 'ImageTooLargeException'])('%s is recorded as a moderation failure', async (name) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { analyzer, moderator, index } = await setupModeration();
+    moderator.moderate.mockRejectedValueOnce(rekError(name));
+    expect(await analyzer.analyzeBuffer('al', 'x.jpg', await jpeg())).toBe('failed');
+    expect(await index.moderationStatus('al', 'x.jpg')).toBe('failed');
+    expect(await index.status('al', 'x.jpg')).toBe('entry');
+    // retryFailed redoes it.
+    expect(await analyzer.missing('al', ['x.jpg'])).toEqual([]);
+    expect(await analyzer.missing('al', ['x.jpg'], { retryFailed: true })).toEqual(['x.jpg']);
+  });
+
+  it('a throttling error is not recorded and propagates', async () => {
+    const { analyzer, moderator, index } = await setupModeration();
+    moderator.moderate.mockRejectedValueOnce(rekError('ThrottlingException'));
+    await expect(analyzer.analyzeBuffer('al', 'x.jpg', await jpeg())).rejects.toThrow('ThrottlingException');
+    expect(await index.moderationStatus('al', 'x.jpg')).toBeUndefined();
+  });
+
+  it('force re-scores a scored photo (a re-imported original is a new photo)', async () => {
+    const { analyzer, moderator } = await setupModeration();
+    await analyzer.analyzeBuffer('al', 'x.jpg', await jpeg());
+    await analyzer.analyzeBuffer('al', 'x.jpg', await jpeg(), { force: true });
+    expect(moderator.moderate).toHaveBeenCalledTimes(2);
+  });
+
+  it('without a moderator the step never counts as missing', async () => {
+    const { analyzer, index } = await setup();
+    index.upsert('al', 'x.jpg', { caption: 'c', tags: [], embedding: vec([1]) });
+    expect(await analyzer.isComplete('al', 'x.jpg')).toBe(true);
+  });
+});

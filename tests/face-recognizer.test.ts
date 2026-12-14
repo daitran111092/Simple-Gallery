@@ -40,9 +40,14 @@ function setup() {
   const store = new FaceStore(fakeDocStorage('p/_ai/faces.json').storage, cfg);
   const storage = { put: vi.fn(async (_k: string, _b: Buffer, _ct: string) => {}), deleteKeys: vi.fn(async (_k: string[]) => {}) };
   let n = 0;
-  const r = new FaceRecognizer({ rek, store, storage, cfg, newId: () => `new-${++n}` });
-  return { store, storage, r };
+  const sleeps: number[] = [];
+  const sleep = async (ms: number) => { sleeps.push(ms); };
+  const r = new FaceRecognizer({ rek, store, storage, cfg, newId: () => `new-${++n}`, sleep });
+  return { store, storage, r, sleeps };
 }
+
+const notYetSearchable = () =>
+  Object.assign(new Error('faceId was not found in the collection.'), { name: 'InvalidParameterException' });
 
 beforeEach(() => mock.reset());
 
@@ -110,6 +115,44 @@ describe('FaceRecognizer.recognize', () => {
     expect(storage.deleteKeys.mock.calls.flatMap((c) => c[0])).toEqual(['p/_faces/n1.jpg', 'p/_faces/n2.jpg']);
     expect(await store.status('al', 'a.jpg')).toBeUndefined();
     expect(await store.personOfFace('n1')).toBeUndefined();
+  });
+
+  it('waits and searches again while a just-indexed face is not searchable yet', async () => {
+    const { store, r, sleeps } = setup();
+    store.recordPhoto('old', 'x.jpg', [known('k1', 'p1')]);
+    mock.on(IndexFacesCommand).resolves(indexed('n1'));
+    mock
+      .on(SearchFacesCommand)
+      .rejectsOnce(notYetSearchable())
+      .rejectsOnce(notYetSearchable())
+      .resolves({ FaceMatches: [match('k1', 97)] });
+    const recs = await r.recognize('al', 'a.jpg', await image());
+    expect(recs.map((f) => f.personId)).toEqual(['p1']);
+    expect(mock.commandCalls(SearchFacesCommand)).toHaveLength(3);
+    expect(sleeps).toEqual([300, 1000]);
+    expect(await store.status('al', 'a.jpg')).toBe('done');
+  });
+
+  it('gives up after the last wait: cleans up and rethrows the not-found error', async () => {
+    const { store, r, sleeps } = setup();
+    mock.on(IndexFacesCommand).resolves(indexed('n1'));
+    mock.on(SearchFacesCommand).rejects(notYetSearchable());
+    mock.on(DeleteFacesCommand).resolves({});
+    await expect(r.recognize('al', 'a.jpg', await image())).rejects.toThrow('faceId was not found');
+    expect(sleeps).toEqual([300, 1000, 3000]);
+    expect(mock.commandCalls(SearchFacesCommand)).toHaveLength(4);
+    expect(mock.commandCalls(DeleteFacesCommand)).toHaveLength(1);
+    expect(await store.status('al', 'a.jpg')).toBeUndefined();
+  });
+
+  it('does not retry other InvalidParameterExceptions', async () => {
+    const { r, sleeps } = setup();
+    mock.on(IndexFacesCommand).resolves(indexed('n1'));
+    mock.on(SearchFacesCommand).rejects(Object.assign(new Error('bad threshold'), { name: 'InvalidParameterException' }));
+    mock.on(DeleteFacesCommand).resolves({});
+    await expect(r.recognize('al', 'a.jpg', await image())).rejects.toThrow('bad threshold');
+    expect(sleeps).toEqual([]);
+    expect(mock.commandCalls(SearchFacesCommand)).toHaveLength(1);
   });
 
   it('rethrows the original error when a crop upload fails, even if cleanup fails too', async () => {

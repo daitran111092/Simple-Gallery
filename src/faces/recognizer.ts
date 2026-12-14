@@ -20,8 +20,15 @@ const DELETE_CHUNK = 1000;
 const CROP_SIZE = 160;
 const CROP_PAD = 0.25;
 const CROP_QUALITY = 80;
+/**
+ * A just-indexed face is not always searchable at once: SearchFaces then says the faceId is not in
+ * the collection (about half the faces in a 2026-12 probe; all searchable after 300ms). Waits before each retry.
+ */
+const SEARCH_RETRY_WAITS_MS = [300, 1000, 3000];
 
 const hasName = (err: unknown, name: string): boolean => (err as { name?: string })?.name === name;
+const notSearchableYet = (err: unknown): boolean =>
+  hasName(err, 'InvalidParameterException') && /faceId was not found/i.test((err as Error).message ?? '');
 
 /** Square-ish face crop with padding, clamped to the image; `box` is in fractions of the image size. */
 async function cropFace(image: Buffer, width: number, height: number, box: Box): Promise<Buffer> {
@@ -49,6 +56,7 @@ export class FaceRecognizer {
   private readonly cfg: Config;
   private readonly collection: string;
   private readonly newId: () => string;
+  private readonly sleep: (ms: number) => Promise<void>;
   private readonly limit = pLimit(1);
 
   constructor(deps: {
@@ -57,6 +65,7 @@ export class FaceRecognizer {
     storage: Pick<Storage, 'put' | 'deleteKeys'>;
     cfg: Config;
     newId?: () => string;
+    sleep?: (ms: number) => Promise<void>;
   }) {
     if (!deps.cfg.faces) throw new Error('FaceRecognizer needs cfg.faces');
     this.rek = deps.rek;
@@ -65,6 +74,7 @@ export class FaceRecognizer {
     this.cfg = deps.cfg;
     this.collection = deps.cfg.faces.collection;
     this.newId = deps.newId ?? randomUUID;
+    this.sleep = deps.sleep ?? ((ms) => new Promise((res) => setTimeout(res, ms)));
   }
 
   /** Creates the collection when missing (ResourceAlreadyExistsException = ok). */
@@ -184,14 +194,7 @@ export class FaceRecognizer {
     ownIds: Set<string>,
     taken: Set<string>,
   ): Promise<string | undefined> {
-    const res = await this.rek.send(
-      new SearchFacesCommand({
-        CollectionId: this.collection,
-        FaceId: faceId,
-        FaceMatchThreshold: MATCH_THRESHOLD,
-        MaxFaces: MAX_MATCHES,
-      }),
-    );
+    const res = await this.searchFaces(faceId);
     const matches = (res.FaceMatches ?? []).slice().sort((a, b) => (b.Similarity ?? 0) - (a.Similarity ?? 0));
     for (const m of matches) {
       const id = m.Face?.FaceId;
@@ -201,5 +204,24 @@ export class FaceRecognizer {
       return known.personId;
     }
     return undefined;
+  }
+
+  /** SearchFaces, retried after each of SEARCH_RETRY_WAITS_MS while the face is not searchable yet. */
+  private async searchFaces(faceId: string) {
+    const command = new SearchFacesCommand({
+      CollectionId: this.collection,
+      FaceId: faceId,
+      FaceMatchThreshold: MATCH_THRESHOLD,
+      MaxFaces: MAX_MATCHES,
+    });
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.rek.send(command);
+      } catch (err) {
+        const wait = SEARCH_RETRY_WAITS_MS[attempt];
+        if (wait === undefined || !notSearchableYet(err)) throw err;
+        await this.sleep(wait);
+      }
+    }
   }
 }
